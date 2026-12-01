@@ -42,7 +42,7 @@ class XiboLauncherTest(unittest.TestCase):
             "mysql_password": "testSecret123",
             "usage_report": False,
         }))
-        with patch.object(xibo.os, "chown"), patch.object(xibo, "configure_pwa_embedding"), patch.object(xibo, "supervise") as supervise, \
+        with patch.object(xibo.os, "chown"), patch.object(xibo.subprocess, "run") as probe, patch.object(xibo, "configure_pwa_embedding"), patch.object(xibo, "supervise") as supervise, \
                 patch.dict(xibo.os.environ, {}, clear=False):
             xibo.main()
             supervise.assert_called_once_with()
@@ -50,7 +50,8 @@ class XiboLauncherTest(unittest.TestCase):
             self.assertEqual(xibo.os.environ["MYSQL_PORT"], "3307")
             self.assertEqual(xibo.os.environ["XMR_HOST"], "127.0.0.1")
             self.assertEqual(xibo.os.environ["CMS_USAGE_REPORT"], "false")
-        self.assertTrue((self.root / "library").is_dir())
+        probe.assert_called_once()
+        self.assertTrue((self.root / "library" / "temp").is_dir())
         self.assertTrue((self.root / "backup").is_dir())
 
     def test_player_frame_origin_validation(self):

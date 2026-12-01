@@ -3,10 +3,16 @@
 # declarations: automatic anonymous volumes would otherwise lose app data.
 FROM ghcr.io/xibosignage/xibo-cms:2026.11.88 AS upstream
 
+FROM ghcr.io/xibosignage/xibo-xmr:1.5 AS xmr
+
 FROM debian:trixie-slim
 COPY --from=upstream / /
 
-RUN apt-get update && apt-get install -y --no-install-recommends python3 \
+COPY --from=xmr /usr/local/ /usr/local/
+COPY --from=xmr /opt/xmr /opt/xmr
+COPY --from=xmr /entrypoint.sh /usr/local/bin/xmr-entrypoint.sh
+
+RUN apt-get update && apt-get install -y --no-install-recommends python3 libzmq5 libev4 libxml2 libssl3t64 libcurl4t64 libonig5 libsqlite3-0 util-linux \
     && rm -rf /var/lib/apt/lists/* \
     && mkdir -p /data/xibo \
     && rm -rf /var/www/cms/library /var/www/cms/custom /var/www/backup \
@@ -29,7 +35,11 @@ ENV CMS_DEV_MODE=false \
     MYSQL_BACKUP_ENABLED=false \
     MYSQL_ATTR_SSL_CA=none \
     MYSQL_ATTR_SSL_VERIFY_SERVER_CERT=true \
-    XMR_HOST=xmr \
+    XMR_HOST=127.0.0.1 \
+    XMR_SOCKETS_WS=127.0.0.1:8080 \
+    XMR_SOCKETS_API=127.0.0.1:8081 \
+    XMR_SOCKETS_ZM_PORT=9505 \
+    XMR_PHP_MEMORY_LIMIT=256M \
     CMS_SERVER_NAME=localhost \
     CMS_ALIAS=none \
     CMS_USE_MEMCACHED=false \
@@ -69,11 +79,13 @@ ENV CMS_DEV_MODE=false \
     OPENSSL_CONF=/etc/ssl/openssl-legacy.cnf
 
 LABEL io.hass.type="app" \
-      io.hass.version="0.1.0" \
+      io.hass.version="0.2.0" \
       io.hass.arch="amd64" \
       org.opencontainers.image.source="https://github.com/immortalserg/ha-apps"
 
 COPY run.py /usr/local/bin/ha-xibo-run.py
 
-EXPOSE 80
+RUN /usr/local/bin/php -r 'exit(extension_loaded("zmq") && extension_loaded("ev") ? 0 : 1);'
+
+EXPOSE 80 9505
 CMD ["python3", "/usr/local/bin/ha-xibo-run.py"]

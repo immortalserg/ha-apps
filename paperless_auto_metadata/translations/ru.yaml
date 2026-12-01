@@ -1,0 +1,11 @@
+configuration:
+  paperless_url:
+    name: Адрес Paperless-ngx
+  api_token:
+    name: Токен API Paperless
+  poll_seconds:
+    name: Период проверки (секунды)
+  scan_documents:
+    name: Сколько последних документов проверять
+  dry_run:
+    name: Тестовый режим (ничего не изменять)

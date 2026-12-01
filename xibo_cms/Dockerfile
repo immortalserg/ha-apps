@@ -8,8 +8,7 @@ FROM ghcr.io/xibosignage/xibo-xmr:1.5 AS xmr
 FROM debian:trixie-slim
 COPY --from=upstream / /
 
-COPY --from=xmr /usr/local/ /opt/xmr-runtime/usr/local/
-RUN mkdir -p /opt/xmr-runtime/bin && ln -s /opt/xmr-runtime/usr/local/bin/php /opt/xmr-runtime/bin/php
+COPY --from=xmr /usr/local/ /usr/local/
 COPY --from=xmr /opt/xmr /opt/xmr
 COPY --from=xmr /entrypoint.sh /usr/local/bin/xmr-entrypoint.sh
 
@@ -26,7 +25,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends python3 libzmq5
 
 # The upstream image normally supplies this environment via Docker metadata;
 # copying its filesystem does not copy image ENV metadata.
-ENV CMS_DEV_MODE=false \
+ENV PATH=/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin \
+    CMS_DEV_MODE=false \
     INSTALL_TYPE=docker \
     MYSQL_HOST=mysql \
     MYSQL_PORT=3306 \
@@ -87,7 +87,8 @@ LABEL io.hass.type="app" \
 COPY run.py /usr/local/bin/ha-xibo-run.py
 
 RUN /usr/bin/php -r 'exit(extension_loaded("pdo_mysql") ? 0 : 1);' \
-    && /opt/xmr-runtime/usr/local/bin/php -r 'exit(extension_loaded("zmq") && extension_loaded("ev") ? 0 : 1);'
+    && /usr/local/bin/php -r 'exit(extension_loaded("zmq") && extension_loaded("ev") ? 0 : 1);' \
+    && test "$(command -v php)" = /usr/bin/php
 
 EXPOSE 80 9505
 CMD ["python3", "/usr/local/bin/ha-xibo-run.py"]

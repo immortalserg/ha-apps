@@ -45,3 +45,28 @@ jobs:
             echo "Expected missing database settings to prevent startup" >&2
             exit 1
           fi
+
+      - name: Integration smoke test with MySQL 8.4
+        run: |
+          set -eu
+          docker network create xibo-test
+          docker run -d --name xibo-db --network xibo-test -e MYSQL_ROOT_PASSWORD=testRoot123 -e MYSQL_DATABASE=cms -e MYSQL_USER=cms -e MYSQL_PASSWORD=testCms123 mysql:8.4
+          trap 'docker logs xibo-app || true; docker logs xibo-db || true; docker rm -f xibo-app xibo-db || true; docker network rm xibo-test || true' EXIT
+          mkdir -p /tmp/xibo-integration
+          printf '%s' '{"mysql_host":"xibo-db","mysql_database":"cms","mysql_user":"cms","mysql_password":"testCms123"}' > /tmp/xibo-integration/options.json
+          docker run -d --name xibo-app --network xibo-test -p 127.0.0.1:18088:80 -v /tmp/xibo-integration:/data ha-xibo:test
+          for i in $(seq 1 120); do
+            if curl -fsSL --max-time 5 http://127.0.0.1:18088/ -o /tmp/xibo-page; then break; fi
+            test "$(docker inspect -f '{{.State.Running}}' xibo-app)" = true
+            sleep 5
+          done
+          curl -fsSL --max-time 10 http://127.0.0.1:18088/ -o /tmp/xibo-page
+          grep -qi xibo /tmp/xibo-page
+          docker exec xibo-app python3 -c 'import socket; [socket.create_connection(("127.0.0.1", p), 5).close() for p in (8081,9505)]'
+          docker restart xibo-app
+          for i in $(seq 1 120); do
+            if curl -fsSL --max-time 5 http://127.0.0.1:18088/ -o /tmp/xibo-page; then break; fi
+            sleep 5
+          done
+          curl -fsSL --max-time 10 http://127.0.0.1:18088/ -o /tmp/xibo-page
+          docker exec xibo-app python3 -c 'import socket; [socket.create_connection(("127.0.0.1", p), 5).close() for p in (8081,9505)]'

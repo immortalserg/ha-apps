@@ -42,7 +42,7 @@ class XiboLauncherTest(unittest.TestCase):
             "mysql_password": "testSecret123",
             "usage_report": False,
         }))
-        with patch.object(xibo.os, "chown"), patch.object(xibo, "supervise") as supervise, \
+        with patch.object(xibo.os, "chown"), patch.object(xibo, "configure_pwa_embedding"), patch.object(xibo, "supervise") as supervise, \
                 patch.dict(xibo.os.environ, {}, clear=False):
             xibo.main()
             supervise.assert_called_once_with()
@@ -52,6 +52,20 @@ class XiboLauncherTest(unittest.TestCase):
             self.assertEqual(xibo.os.environ["CMS_USAGE_REPORT"], "false")
         self.assertTrue((self.root / "library").is_dir())
         self.assertTrue((self.root / "backup").is_dir())
+
+    def test_player_frame_origin_validation(self):
+        for value in ("https://example.org/path", "https://a.org?x=1", "javascript://a.org", "https://user:pass@a.org", "https://a.org:0"):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                xibo.configure_pwa_embedding(value)
+
+    def test_player_frame_origin_writes_narrow_policy(self):
+        self.root.mkdir()
+        (self.root / "index.html").write_text("<html></html>")
+        with patch.object(xibo, "Path", return_value=self.root):
+            xibo.configure_pwa_embedding("https://ha.example.org")
+        policy = (self.root / ".htaccess").read_text()
+        self.assertIn("frame-ancestors 'self' https://ha.example.org", policy)
+        self.assertIn("Header always unset X-Frame-Options", policy)
 
     def test_invalid_json_does_not_launch(self):
         self.options_file.write_text("{invalid")

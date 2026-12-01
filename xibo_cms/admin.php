@@ -4,7 +4,10 @@ try {
     $o = json_decode(file_get_contents('/data/options.json'), true, 512, JSON_THROW_ON_ERROR);
     $password = $o['admin_password'] ?? '';
     $reset = $o['admin_reset_credentials'] ?? false;
+    $marker = '/data/xibo/admin-reset-applied';
+    if (!$reset && is_file($marker)) unlink($marker);
     if ($password === '' && !$reset) exit(0);
+    if ($reset && is_file($marker)) exit(0);
     $name = $o['admin_username'] ?? 'xibo_admin';
     if (!is_string($name) || !preg_match('/^[a-zA-Z0-9_.@-]{1,50}$/D', $name) ||
         !is_string($password) || strlen($password) < 12 || strlen($password) > 72 || str_contains($password, "\0")) {
@@ -15,9 +18,7 @@ try {
     $u = $db->query('SELECT UserName, UserPassword, CSPRNG, userTypeId FROM `user` WHERE UserID=1 FOR UPDATE')->fetch(PDO::FETCH_ASSOC);
     if (!$u || (int)$u['userTypeId'] !== 1) throw new RuntimeException('Built-in administrator missing');
     $default = $u['UserName'] === 'xibo_admin' && ((int)$u['CSPRNG'] === 0 ? hash_equals(md5('password'), $u['UserPassword']) : password_verify('password', $u['UserPassword']));
-    $marker = '/data/xibo/admin-reset-applied';
-    if (!$reset && is_file($marker)) unlink($marker);
-    if (!$default && (!$reset || is_file($marker))) { $db->rollBack(); exit(0); }
+    if (!$default && !$reset) { $db->rollBack(); exit(0); }
     $q = $db->prepare('SELECT UserID FROM `user` WHERE UserName=? AND UserID<>1');
     $q->execute([$name]);
     if ($q->fetch()) throw new RuntimeException('Username already exists');

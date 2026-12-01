@@ -28,10 +28,13 @@ The app does not bundle an SMTP relay; configure SMTP if you need email. Anonymo
 
 ## Limitations
 
-- CMS and XMR are supervised together; external MySQL 8.4 remains required. MariaDB compatibility has not been validated. WebSocket XMR access is not exposed.
+- CMS and XMR are supervised together; an external MySQL-compatible database remains required. MariaDB 10.11, 11.4 and 11.8 passed integration smoke tests. WebSocket XMR access is not exposed.
 - No Home Assistant ingress; use a trusted network, TLS reverse proxy, authentication and proper firewall rules for remote access.
 - Xibo's upstream image is pinned to `2026.11.88`; upgrades require explicit rebuild and migration testing.
 - Do not expose MySQL, internal XMR HTTP API or the unsecured CMS HTTP port to the public Internet.
 - The upstream Docker entrypoint expects a writable CMS directory and an accessible database. See the upstream project for CMS troubleshooting and XMR details.
 
 Source: https://github.com/xibosignage/xibo-cms (AGPL-3.0-or-later).
+
+## Administrator credentials (0.2.1)
+Set `admin_username` and `admin_password` (12–72 bytes) to replace the factory administrator credentials. Existing non-default credentials are preserved unless `admin_reset_credentials` is enabled. Reset targets built-in super administrator ID 1 only. After a successful reset, disable the switch and restart to rearm it for future use. Blank password with reset disabled leaves credentials unchanged. Back up the database before resetting.

@@ -1,0 +1,45 @@
+name: Verify Xibo CMS Home Assistant app
+on:
+  pull_request:
+    paths:
+      - 'xibo_cms/**'
+      - 'tests/test_xibo_app.py'
+      - '.github/workflows/verify-xibo-cms.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Validate YAML configuration
+        run: |
+          python -m pip install pyyaml
+          python - <<'PY'
+          from pathlib import Path
+          import yaml
+          conf = yaml.safe_load(Path("xibo_cms/config.yaml").read_text())
+          assert conf["slug"] == "xibo_cms"
+          assert "amd64" in conf["arch"]
+          assert conf["image"] == "ghcr.io/immortalserg/xibo-cms-ha"
+          print("Xibo config valid")
+          PY
+      - name: Unit tests
+        run: python -m unittest discover -s tests -p test_xibo_app.py -v
+      - name: Build amd64 image
+        run: docker build --platform linux/amd64 -t ha-xibo:test ./xibo_cms
+      - name: Ensure inherited anonymous volumes were removed
+        run: |
+          test "$(docker image inspect ha-xibo:test --format '{{json .Config.Volumes}}')" = "null"
+      - name: Verify missing database credentials safely fail
+        run: |
+          mkdir -p /tmp/ha-xibo-test
+          printf '{}' > /tmp/ha-xibo-test/options.json
+          if docker run --rm -v /tmp/ha-xibo-test:/data ha-xibo:test; then
+            echo "Expected missing database settings to prevent startup" >&2
+            exit 1
+          fi

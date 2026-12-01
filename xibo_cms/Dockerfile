@@ -8,7 +8,8 @@ FROM ghcr.io/xibosignage/xibo-xmr:1.5 AS xmr
 FROM debian:trixie-slim
 COPY --from=upstream / /
 
-COPY --from=xmr /usr/local/ /usr/local/
+COPY --from=xmr /usr/local/ /opt/xmr-runtime/usr/local/
+RUN mkdir -p /opt/xmr-runtime/bin && ln -s /opt/xmr-runtime/usr/local/bin/php /opt/xmr-runtime/bin/php
 COPY --from=xmr /opt/xmr /opt/xmr
 COPY --from=xmr /entrypoint.sh /usr/local/bin/xmr-entrypoint.sh
 
@@ -85,7 +86,8 @@ LABEL io.hass.type="app" \
 
 COPY run.py /usr/local/bin/ha-xibo-run.py
 
-RUN /usr/local/bin/php -r 'exit(extension_loaded("zmq") && extension_loaded("ev") ? 0 : 1);'
+RUN /usr/bin/php -r 'exit(extension_loaded("pdo_mysql") ? 0 : 1);' \
+    && /opt/xmr-runtime/usr/local/bin/php -r 'exit(extension_loaded("zmq") && extension_loaded("ev") ? 0 : 1);'
 
 EXPOSE 80 9505
 CMD ["python3", "/usr/local/bin/ha-xibo-run.py"]

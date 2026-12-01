@@ -10,6 +10,10 @@ permissions:
   contents: read
 jobs:
   checks:
+    strategy:
+      fail-fast: false
+      matrix:
+        database: ['mysql:8.4', 'mariadb:10.11', 'mariadb:11.4']
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -46,11 +50,11 @@ jobs:
             exit 1
           fi
 
-      - name: Integration smoke test with MySQL 8.4
+      - name: Integration smoke test (${{ matrix.database }})
         run: |
           set -eu
           docker network create xibo-test
-          docker run -d --name xibo-db --network xibo-test -e MYSQL_ROOT_PASSWORD=testRoot123 -e MYSQL_DATABASE=cms -e MYSQL_USER=cms -e MYSQL_PASSWORD=testCms123 mysql:8.4
+          docker run -d --name xibo-db --network xibo-test -e MYSQL_ROOT_PASSWORD=testRoot123 -e MYSQL_DATABASE=cms -e MYSQL_USER=cms -e MYSQL_PASSWORD=testCms123 ${{ matrix.database }}
           trap 'docker logs xibo-app || true; docker logs xibo-db || true; docker rm -f xibo-app xibo-db || true; docker network rm xibo-test || true' EXIT
           mkdir -p /tmp/xibo-integration
           printf '%s' '{"mysql_host":"xibo-db","mysql_database":"cms","mysql_user":"cms","mysql_password":"testCms123"}' > /tmp/xibo-integration/options.json

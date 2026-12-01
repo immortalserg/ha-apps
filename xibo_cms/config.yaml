@@ -1,7 +1,7 @@
 name: Xibo CMS
-version: "0.1.0"
+version: "0.2.0"
 slug: xibo_cms
-description: Self-hosted digital signage CMS (requires external MySQL and XMR)
+description: Self-hosted digital signage CMS (bundled XMR, external MySQL)
 url: https://github.com/xibosignage/xibo-cms
 arch:
   - amd64
@@ -11,19 +11,18 @@ init: false
 image: ghcr.io/immortalserg/xibo-cms-ha
 ports:
   80/tcp: 8088
+  9505/tcp: 9505
 ports_description:
+  9505/tcp: XMR player messaging
   80/tcp: Xibo CMS web interface (use a trusted LAN or reverse proxy)
 webui: http://[HOST]:[PORT:80]
 panel_icon: mdi:monitor-dashboard
-map:
-  - data:rw
 options:
   mysql_host: ""
   mysql_port: 3306
   mysql_database: cms
   mysql_user: cms
   mysql_password: ""
-  xmr_host: ""
   quick_chart_url: ""
   smtp_server: ""
   smtp_username: ""
@@ -37,7 +36,6 @@ schema:
   mysql_database: str
   mysql_user: str
   mysql_password: password
-  xmr_host: str
   quick_chart_url: str?
   smtp_server: str?
   smtp_username: str?

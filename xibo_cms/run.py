@@ -64,6 +64,24 @@ def main():
         p.mkdir(parents=True, exist_ok=True)
         os.chown(p, 33, 33)  # upstream www-data account
 
+    # Upstream chown -R does not traverse our library symlink.
+    # Repair the real persistent tree without following nested symlinks.
+    try:
+        library = VOLUME_ROOT / "library"
+        (library / "temp").mkdir(exist_ok=True)
+        for root, dirs, files in os.walk(library, followlinks=False):
+            for path in [Path(root), *(Path(root) / name for name in files)]:
+                if path.is_symlink():
+                    continue
+                os.chown(path, 33, 33)
+                path.chmod(path.stat().st_mode | (0o700 if path.is_dir() else 0o600))
+        subprocess.run(["runuser", "-u", "www-data", "--", "python3", "-c",
+                        "import tempfile; f=tempfile.TemporaryFile(dir='/var/www/cms/library/temp'); f.write(b'test'); f.close()"],
+                       check=True)
+    except (OSError, subprocess.CalledProcessError) as err:
+        print(f"[Xibo CMS] Library write check failed: {err}", file=sys.stderr)
+        return 1
+
     mapping = {
         "MYSQL_HOST": str(opts["mysql_host"]).strip(),
         "MYSQL_PORT": str(opts.get("mysql_port", 3306)),

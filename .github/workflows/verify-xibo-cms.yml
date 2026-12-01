@@ -26,6 +26,8 @@ jobs:
           assert conf["slug"] == "xibo_cms"
           assert "amd64" in conf["arch"]
           assert conf["image"] == "ghcr.io/immortalserg/xibo-cms-ha"
+          assert "xmr_host" not in conf["schema"]
+          assert conf["ports"]["9505/tcp"] == 9505
           print("Xibo config valid")
           PY
       - name: Unit tests

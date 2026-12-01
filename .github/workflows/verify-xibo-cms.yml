@@ -1,0 +1,76 @@
+name: Verify Xibo CMS Home Assistant app
+on:
+  pull_request:
+    paths:
+      - 'xibo_cms/**'
+      - 'tests/test_xibo_app.py'
+      - '.github/workflows/verify-xibo-cms.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  checks:
+    strategy:
+      fail-fast: false
+      matrix:
+        database: ['mysql:8.4', 'mariadb:10.11', 'mariadb:11.4', 'mariadb:11.8']
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Validate YAML configuration
+        run: |
+          python -m pip install pyyaml
+          python - <<'PY'
+          from pathlib import Path
+          import yaml
+          conf = yaml.safe_load(Path("xibo_cms/config.yaml").read_text())
+          assert conf["slug"] == "xibo_cms"
+          assert "amd64" in conf["arch"]
+          assert conf["image"] == "ghcr.io/immortalserg/xibo-cms-ha"
+          assert "xmr_host" not in conf["schema"]
+          assert conf["ports"]["9505/tcp"] == 9505
+          print("Xibo config valid")
+          PY
+      - name: Unit tests
+        run: python -m unittest discover -s tests -p test_xibo_app.py -v
+      - name: Build amd64 image
+        run: docker build --platform linux/amd64 -t ha-xibo:test ./xibo_cms
+      - name: Ensure inherited anonymous volumes were removed
+        run: |
+          test "$(docker image inspect ha-xibo:test --format '{{json .Config.Volumes}}')" = "null"
+      - name: Verify missing database credentials safely fail
+        run: |
+          mkdir -p /tmp/ha-xibo-test
+          printf '{}' > /tmp/ha-xibo-test/options.json
+          if docker run --rm -v /tmp/ha-xibo-test:/data ha-xibo:test; then
+            echo "Expected missing database settings to prevent startup" >&2
+            exit 1
+          fi
+
+      - name: Integration smoke test (${{ matrix.database }})
+        run: |
+          set -eu
+          docker network create xibo-test
+          docker run -d --name xibo-db --network xibo-test -e MYSQL_ROOT_PASSWORD=testRoot123 -e MYSQL_DATABASE=cms -e MYSQL_USER=cms -e MYSQL_PASSWORD=testCms123 ${{ matrix.database }}
+          trap 'docker logs xibo-app || true; docker logs xibo-db || true; docker rm -f xibo-app xibo-db || true; docker network rm xibo-test || true' EXIT
+          mkdir -p /tmp/xibo-integration
+          printf '%s' '{"mysql_host":"xibo-db","mysql_database":"cms","mysql_user":"cms","mysql_password":"testCms123"}' > /tmp/xibo-integration/options.json
+          docker run -d --name xibo-app --network xibo-test -p 127.0.0.1:18088:80 -v /tmp/xibo-integration:/data ha-xibo:test
+          for i in $(seq 1 120); do
+            if curl -fsSL --max-time 5 http://127.0.0.1:18088/ -o /tmp/xibo-page; then break; fi
+            test "$(docker inspect -f '{{.State.Running}}' xibo-app)" = true
+            sleep 5
+          done
+          curl -fsSL --max-time 10 http://127.0.0.1:18088/ -o /tmp/xibo-page
+          grep -qi xibo /tmp/xibo-page
+          docker exec xibo-app python3 -c 'import socket; [socket.create_connection(("127.0.0.1", p), 5).close() for p in (8081,9505)]'
+          docker restart xibo-app
+          for i in $(seq 1 120); do
+            if curl -fsSL --max-time 5 http://127.0.0.1:18088/ -o /tmp/xibo-page; then break; fi
+            sleep 5
+          done
+          curl -fsSL --max-time 10 http://127.0.0.1:18088/ -o /tmp/xibo-page
+          docker exec xibo-app python3 -c 'import socket; [socket.create_connection(("127.0.0.1", p), 5).close() for p in (8081,9505)]'

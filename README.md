@@ -7,6 +7,7 @@
 - **FinWorkspace** — приложение для управления финансами; дополнение Home Assistant теперь разрабатывается и публикуется напрямую из этого репозитория. [Инструкция](finworkspace/README.md).
 - **Paperless Auto Metadata** — обработка OCR с пользовательскими правилами и необязательным переводом.
 - **LibreTranslate** - локальный сервер перевода для Home Assistant и Paperless Auto Metadata. После установки API доступен на `http://HOME_ASSISTANT_IP:5000` (только в доверенной сети).
+- **Xibo CMS (experimental)** — сервер управления цифровыми экранами. Требует отдельные MySQL и XMR. [Установка и ограничения](xibo_cms/README.md).
 
 ## Paperless Auto Metadata v1.5.0
 

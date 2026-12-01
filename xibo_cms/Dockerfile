@@ -1,12 +1,30 @@
 # Experimental packaging of official Xibo CMS as a Home Assistant app.
 # Repack the upstream root filesystem rather than inheriting its VOLUME
 # declarations: automatic anonymous volumes would otherwise lose app data.
+# Open-source browser playback engine (AGPL-3.0-or-later, xiboplayer).
+# Pin to an upstream commit so releases are reproducible.
+FROM node:24-bookworm AS pwa-builder
+ARG XIBO_PWA_SHA=c36f27361c6b9abdc8fda54d0aecd0073f24df00
+RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+RUN git clone https://github.com/xiboplayer/xiboplayer.git /src \
+    && git -C /src checkout "${XIBO_PWA_SHA}"
+WORKDIR /src
+RUN npm install --global pnpm@10.27.0 \
+    && pnpm install --frozen-lockfile \
+    && pnpm run build:pwa \
+    && test -f packages/pwa/dist/index.html
+
 FROM ghcr.io/xibosignage/xibo-cms:2026.11.88 AS upstream
 
 FROM ghcr.io/xibosignage/xibo-xmr:1.5 AS xmr
 
 FROM debian:trixie-slim
 COPY --from=upstream / /
+
+# PWA runs on the CMS origin; it can access XMDS without browser CORS workarounds.
+COPY --from=pwa-builder /src/packages/pwa/dist/ /var/www/cms/web/player/pwa/
+COPY --from=pwa-builder /src/LICENSE /var/www/cms/web/player/pwa/COPYING-AGPL-3.0
 
 COPY --from=xmr /usr/local/ /usr/local/
 COPY --from=xmr /opt/xmr /opt/xmr
@@ -80,7 +98,7 @@ ENV PATH=/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin \
     OPENSSL_CONF=/etc/ssl/openssl-legacy.cnf
 
 LABEL io.hass.type="app" \
-      io.hass.version="0.2.1" \
+      io.hass.version="0.2.2" \
       io.hass.arch="amd64" \
       org.opencontainers.image.source="https://github.com/immortalserg/ha-apps"
 

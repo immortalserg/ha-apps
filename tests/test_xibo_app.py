@@ -29,9 +29,9 @@ class XiboLauncherTest(unittest.TestCase):
 
     def test_missing_database_credentials_prevents_start(self):
         self.options_file.write_text(json.dumps({"mysql_host": "db"}))
-        with patch.object(xibo.os, "execv") as execv:
+        with patch.object(xibo, "supervise") as supervise:
             self.assertEqual(xibo.main(), 1)
-            execv.assert_not_called()
+            supervise.assert_not_called()
 
     def test_valid_configuration_launches_upstream_entrypoint(self):
         self.options_file.write_text(json.dumps({
@@ -40,25 +40,24 @@ class XiboLauncherTest(unittest.TestCase):
             "mysql_database": "cms",
             "mysql_user": "cms",
             "mysql_password": "testSecret123",
-            "xmr_host": "xmr.internal",
             "usage_report": False,
         }))
-        with patch.object(xibo.os, "chown"), patch.object(xibo.os, "execv") as execv, \
+        with patch.object(xibo.os, "chown"), patch.object(xibo, "supervise") as supervise, \
                 patch.dict(xibo.os.environ, {}, clear=False):
             xibo.main()
-            execv.assert_called_once_with("/entrypoint.sh", ["/entrypoint.sh"])
+            supervise.assert_called_once_with()
             self.assertEqual(xibo.os.environ["MYSQL_HOST"], "mysql.internal")
             self.assertEqual(xibo.os.environ["MYSQL_PORT"], "3307")
-            self.assertEqual(xibo.os.environ["XMR_HOST"], "xmr.internal")
+            self.assertEqual(xibo.os.environ["XMR_HOST"], "127.0.0.1")
             self.assertEqual(xibo.os.environ["CMS_USAGE_REPORT"], "false")
         self.assertTrue((self.root / "library").is_dir())
         self.assertTrue((self.root / "backup").is_dir())
 
     def test_invalid_json_does_not_launch(self):
         self.options_file.write_text("{invalid")
-        with patch.object(xibo.os, "execv") as execv:
+        with patch.object(xibo, "supervise") as supervise:
             self.assertEqual(xibo.main(), 1)
-            execv.assert_not_called()
+            supervise.assert_not_called()
 
 
 if __name__ == "__main__":

@@ -38,3 +38,11 @@ Source: https://github.com/xibosignage/xibo-cms (AGPL-3.0-or-later).
 
 ## Administrator credentials (0.2.1)
 Set `admin_username` and `admin_password` (12–72 bytes) to replace the factory administrator credentials. Existing non-default credentials are preserved unless `admin_reset_credentials` is enabled. Reset targets built-in super administrator ID 1 only. After a successful reset, disable the switch and restart to rearm it for future use. Blank password with reset disabled leaves credentials unchanged. Back up the database before resetting.
+
+## Browser player PWA (0.2.2)
+
+The add-on now builds and hosts the third-party [xiboplayer PWA](https://github.com/xiboplayer/xiboplayer) at `http://HOME_ASSISTANT_IP:8088/player/pwa/` on the **same origin** as Xibo CMS. It is an AGPL-3.0-or-later component pinned to upstream commit `c36f27361c6b9abdc8fda54d0aecd0073f24df00`; its copyright and license remain upstream's. This is not an official Xibo Player.
+
+To embed the PWA inside an HA Lovelace card, set `pwa_frame_origins` in the add-on options to the **origin** of the HA interface, e.g. `https://ha.example.org` or `http://192.168.1.20:8123` (space-separated for more than one origin). The generated frame-ancestors policy applies **only to the player** and defaults to same-origin. Use HTTPS for the player if your HA dashboard uses HTTPS; browsers block HTTPS→HTTP iframes. In Xibo Browser Player card use the PWA URL above. The first screen needs manual registration and authorization in CMS.
+
+XMR WebSocket remains unavailable from outside the add-on; polling mode is expected. TV browsers may restrict third-party iframe storage and service workers. Test before production deployment.

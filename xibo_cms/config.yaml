@@ -1,5 +1,5 @@
 name: Xibo CMS
-version: "0.2.0"
+version: "0.2.1"
 slug: xibo_cms
 description: Self-hosted digital signage CMS (bundled XMR, external MySQL)
 url: https://github.com/xibosignage/xibo-cms
@@ -18,6 +18,9 @@ ports_description:
 webui: http://[HOST]:[PORT:80]
 panel_icon: mdi:monitor-dashboard
 options:
+  admin_username: xibo_admin
+  admin_password: ""
+  admin_reset_credentials: false
   mysql_host: ""
   mysql_port: 3306
   mysql_database: cms
@@ -31,6 +34,9 @@ options:
   smtp_use_starttls: true
   usage_report: false
 schema:
+  admin_username: str
+  admin_password: password?
+  admin_reset_credentials: bool
   mysql_host: str
   mysql_port: port
   mysql_database: str

@@ -80,11 +80,15 @@ ENV PATH=/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin \
     OPENSSL_CONF=/etc/ssl/openssl-legacy.cnf
 
 LABEL io.hass.type="app" \
-      io.hass.version="0.2.0" \
+      io.hass.version="0.2.1" \
       io.hass.arch="amd64" \
       org.opencontainers.image.source="https://github.com/immortalserg/ha-apps"
 
 COPY run.py /usr/local/bin/ha-xibo-run.py
+COPY admin.php /usr/local/bin/ha-xibo-admin.php
+RUN grep -Fxq 'exec /usr/local/bin/httpd-foreground' /entrypoint.sh \
+    && sed -i '/^exec \/usr\/local\/bin\/httpd-foreground$/i /usr/bin/php /usr/local/bin/ha-xibo-admin.php || exit 1' /entrypoint.sh \
+    && /usr/bin/php -l /usr/local/bin/ha-xibo-admin.php
 
 RUN /usr/bin/php -r 'exit(extension_loaded("pdo_mysql") ? 0 : 1);' \
     && /usr/local/bin/php -r 'exit(extension_loaded("zmq") && extension_loaded("ev") ? 0 : 1);' \

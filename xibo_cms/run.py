@@ -4,6 +4,9 @@ import json
 import os
 from pathlib import Path
 import sys
+import signal
+import subprocess
+import time
 
 OPTIONS = Path("/data/options.json")
 VOLUME_ROOT = Path("/data/xibo")
@@ -18,7 +21,7 @@ def main():
     if not isinstance(opts, dict):
         print("[Xibo CMS] Settings must be a JSON object", file=sys.stderr)
         return 1
-    required = ("mysql_host", "mysql_database", "mysql_user", "mysql_password", "xmr_host")
+    required = ("mysql_host", "mysql_database", "mysql_user", "mysql_password")
     missing = [key for key in required if not str(opts.get(key, "")).strip()]
     if missing:
         print("[Xibo CMS] Configure required fields: " + ", ".join(missing), file=sys.stderr)
@@ -35,7 +38,7 @@ def main():
         "MYSQL_DATABASE": str(opts["mysql_database"]).strip(),
         "MYSQL_USER": str(opts["mysql_user"]).strip(),
         "MYSQL_PASSWORD": str(opts["mysql_password"]),
-        "XMR_HOST": str(opts["xmr_host"]).strip(),
+        "XMR_HOST": "127.0.0.1",
         "CMS_USE_MEMCACHED": "false",
         "CMS_USAGE_REPORT": "true" if opts.get("usage_report", False) else "false",
         "CMS_SMTP_SERVER": str(opts.get("smtp_server") or "localhost:25"),
@@ -48,8 +51,42 @@ def main():
     if opts.get("quick_chart_url"):
         mapping["CMS_QUICK_CHART_URL"] = str(opts["quick_chart_url"]).strip()
     os.environ.update(mapping)
-    print("[Xibo CMS] Starting upstream CMS with externally managed MySQL/XMR", flush=True)
-    os.execv("/entrypoint.sh", ["/entrypoint.sh"])
+    print("[Xibo CMS] Starting bundled XMR and CMS with external MySQL", flush=True)
+    return supervise()
+
+
+def supervise():
+    children = []
+    stopping = False
+
+    def stop(signum, frame):
+        nonlocal stopping
+        stopping = True
+
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
+    try:
+        children.append(subprocess.Popen(["/usr/local/bin/xmr-entrypoint.sh"], start_new_session=True))
+        children.append(subprocess.Popen(["/entrypoint.sh"], start_new_session=True))
+        while not stopping:
+            for child in children:
+                if child.poll() is not None:
+                    print("[Xibo] A required service exited", file=sys.stderr, flush=True)
+                    return child.returncode or 1
+            time.sleep(0.5)
+        return 0
+    finally:
+        for child in children:
+            try:
+                os.killpg(child.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+        for child in children:
+            try:
+                child.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                os.killpg(child.pid, signal.SIGKILL)
+                child.wait()
 
 
 if __name__ == "__main__":

@@ -1,22 +1,79 @@
-# Home Assistant wrapper around the pinned upstream Xibo CMS image.
-# External MySQL and XMR are required. No nested Docker is used.
-FROM ghcr.io/xibosignage/xibo-cms:2026.11.88
+# Experimental packaging of official Xibo CMS as a Home Assistant app.
+# Repack the upstream root filesystem rather than inheriting its VOLUME
+# declarations: automatic anonymous volumes would otherwise lose app data.
+FROM ghcr.io/xibosignage/xibo-cms:2026.11.88 AS upstream
+
+FROM debian:trixie-slim
+COPY --from=upstream / /
+
+RUN apt-get update && apt-get install -y --no-install-recommends python3 \
+    && rm -rf /var/lib/apt/lists/* \
+    && mkdir -p /data/xibo \
+    && rm -rf /var/www/cms/library /var/www/cms/custom /var/www/backup \
+              /var/www/cms/web/userscripts /var/www/cms/ca-certs \
+    && ln -s /data/xibo/library /var/www/cms/library \
+    && ln -s /data/xibo/custom /var/www/cms/custom \
+    && ln -s /data/xibo/backup /var/www/backup \
+    && ln -s /data/xibo/userscripts /var/www/cms/web/userscripts \
+    && ln -s /data/xibo/ca-certs /var/www/cms/ca-certs
+
+# The upstream image normally supplies this environment via Docker metadata;
+# copying its filesystem does not copy image ENV metadata.
+ENV CMS_DEV_MODE=false \
+    INSTALL_TYPE=docker \
+    MYSQL_HOST=mysql \
+    MYSQL_PORT=3306 \
+    MYSQL_DATABASE=cms \
+    MYSQL_USER=cms \
+    MYSQL_PASSWORD=none \
+    MYSQL_BACKUP_ENABLED=false \
+    MYSQL_ATTR_SSL_CA=none \
+    MYSQL_ATTR_SSL_VERIFY_SERVER_CERT=true \
+    XMR_HOST=xmr \
+    CMS_SERVER_NAME=localhost \
+    CMS_ALIAS=none \
+    CMS_USE_MEMCACHED=false \
+    MEMCACHED_HOST=memcached \
+    MEMCACHED_PORT=11211 \
+    CMS_QUICK_CHART_URL=http://cms-quickchart:3400 \
+    CMS_USAGE_REPORT=false \
+    XTR_ENABLED=true \
+    CMS_SMTP_SERVER=localhost:25 \
+    CMS_SMTP_USERNAME=none \
+    CMS_SMTP_PASSWORD=none \
+    CMS_SMTP_USE_TLS=NO \
+    CMS_SMTP_USE_STARTTLS=NO \
+    CMS_SMTP_REWRITE_DOMAIN=localhost \
+    CMS_SMTP_HOSTNAME=localhost \
+    CMS_SMTP_FROM_LINE_OVERRIDE=YES \
+    CMS_SMTP_FROM=none \
+    CMS_PHP_SESSION_GC_MAXLIFETIME=1440 \
+    CMS_PHP_POST_MAX_SIZE=2G \
+    CMS_PHP_UPLOAD_MAX_FILESIZE=2G \
+    CMS_PHP_MAX_EXECUTION_TIME=300 \
+    CMS_PHP_MEMORY_LIMIT=256M \
+    CMS_PHP_CLI_MAX_EXECUTION_TIME=0 \
+    CMS_PHP_CLI_MEMORY_LIMIT=256M \
+    CMS_PHP_COOKIE_SECURE=Off \
+    CMS_PHP_COOKIE_HTTP_ONLY=On \
+    CMS_PHP_COOKIE_SAMESITE=Lax \
+    CMS_APACHE_START_SERVERS=2 \
+    CMS_APACHE_MIN_SPARE_SERVERS=5 \
+    CMS_APACHE_MAX_SPARE_SERVERS=10 \
+    CMS_APACHE_MAX_REQUEST_WORKERS=60 \
+    CMS_APACHE_MAX_CONNECTIONS_PER_CHILD=300 \
+    CMS_APACHE_TIMEOUT=30 \
+    CMS_APACHE_OPTIONS_INDEXES=false \
+    CMS_APACHE_SERVER_TOKENS=OS \
+    CMS_APACHE_LOG_REQUEST_TIME=false \
+    OPENSSL_CONF=/etc/ssl/openssl-legacy.cnf
 
 LABEL io.hass.type="app" \
       io.hass.version="0.1.0" \
       io.hass.arch="amd64" \
       org.opencontainers.image.source="https://github.com/immortalserg/ha-apps"
 
-# Persist all official upstream VOLUME paths under the Supervisor /data volume.
-# Remove volume paths from this layer before replacing them with persistent symlinks.
-RUN mkdir -p /data/xibo && \
-    rm -rf /var/www/cms/library /var/www/cms/custom /var/www/backup \
-           /var/www/cms/web/userscripts /var/www/cms/ca-certs && \
-    ln -s /data/xibo/library /var/www/cms/library && \
-    ln -s /data/xibo/custom /var/www/cms/custom && \
-    ln -s /data/xibo/backup /var/www/backup && \
-    ln -s /data/xibo/userscripts /var/www/cms/web/userscripts && \
-    ln -s /data/xibo/ca-certs /var/www/cms/ca-certs
-
 COPY run.py /usr/local/bin/ha-xibo-run.py
+
+EXPOSE 80
 CMD ["python3", "/usr/local/bin/ha-xibo-run.py"]

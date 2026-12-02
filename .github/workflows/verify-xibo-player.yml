@@ -16,6 +16,7 @@ jobs:
       - run: docker build -t xibo-player-test ./xibo_player
       - name: HTTP smoke test
         run: |
+          set -euxo pipefail
           mkdir -p /tmp/player-data
           echo '{"cms_url":"http://192.0.2.1:8088","pwa_frame_origins":"http://192.0.2.2:8123"}' > /tmp/player-data/options.json
           docker run -d --name player -p 18089:8089 -v /tmp/player-data:/data xibo-player-test
@@ -28,7 +29,9 @@ jobs:
           grep -qi '<html' /tmp/player.html
           curl -fsS -D /tmp/headers http://localhost:18089/player/ -o /dev/null
           grep -Fi "frame-ancestors 'self' http://192.0.2.2:8123" /tmp/headers
-          test "$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 http://localhost:18089/player/api/v2/health)" = 404
+          test "$(curl -sS -o /dev/null -w '%{http_code}' --max-time 5 http://localhost:18089/player/api/v2/health)" = 404
+          test "$(curl -sS -o /dev/null -w '%{http_code}' --max-time 5 -X POST http://localhost:18089/player/api/v2/auth)" = 404
+          curl -fsS --max-time 5 -X POST -H 'Content-Type: application/json' -d '{}' http://localhost:18089/config | python3 -c 'import json,sys; assert json.load(sys.stdin)["ok"]'
           test "$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 -H 'X-Cms-Download-Url: http://example.org/xmds.php' http://localhost:18089/player/api/v2/media/file/test)" = 403
       - if: always()
         run: docker logs player || true

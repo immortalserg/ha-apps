@@ -1,0 +1,27 @@
+name: URY Restaurant Management
+version: "0.1.0"
+slug: ury_restaurant
+description: ERPNext and URY restaurant management
+url: https://github.com/immortalserg/ha-apps
+arch:
+  - amd64
+startup: application
+boot: manual
+init: false
+ports:
+  8080/tcp: 9270
+ports_description:
+  8080/tcp: Restaurant web interface
+webui: http://[HOST]:[PORT:8080]
+options:
+  db_host: core-mariadb
+  db_port: 3306
+  db_admin_user: ""
+  db_admin_password: ""
+  admin_password: ""
+schema:
+  db_host: str
+  db_port: port
+  db_admin_user: str
+  db_admin_password: password
+  admin_password: password

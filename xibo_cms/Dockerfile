@@ -1,26 +1,6 @@
 # Experimental packaging of official Xibo CMS as a Home Assistant app.
 # Repack the upstream root filesystem rather than inheriting its VOLUME
 # declarations: automatic anonymous volumes would otherwise lose app data.
-# Open-source browser playback engine (AGPL-3.0-or-later, xiboplayer).
-# Pin to an upstream commit so releases are reproducible.
-FROM node:24-bookworm AS pwa-builder
-ARG XIBO_PWA_SHA=c36f27361c6b9abdc8fda54d0aecd0073f24df00
-RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates python3 \
-    && rm -rf /var/lib/apt/lists/*
-RUN git clone https://github.com/xiboplayer/xiboplayer.git /src \
-    && git -C /src checkout "${XIBO_PWA_SHA}"
-WORKDIR /src
-COPY patch-player-http.py /tmp/patch-player-http.py
-COPY patch-player-proxy.py /tmp/patch-player-proxy.py
-RUN npm install --global pnpm@10.27.0 \
-    && pnpm install --frozen-lockfile \
-    && pnpm --filter @xiboplayer/crypto add --save-exact node-forge@1.3.3 \
-    && python3 /tmp/patch-player-http.py \
-    && node --input-type=module -e 'import {createPublicKey,createPrivateKey,webcrypto} from "node:crypto"; import {generateRsaKeyPair} from "./packages/crypto/src/rsa.js"; Object.defineProperty(globalThis,"crypto",{value:{getRandomValues:webcrypto.getRandomValues.bind(webcrypto)},configurable:true}); const k=await generateRsaKeyPair(); if (!createPublicKey(k.publicKeyPem).equals(createPublicKey(createPrivateKey(k.privateKeyPem)))) process.exit(1);' \
-    && python3 /tmp/patch-player-proxy.py \
-    && pnpm run build:pwa \
-    && test -f packages/pwa/dist/index.html
-
 FROM ghcr.io/xibosignage/xibo-cms:2026.11.88 AS upstream
 
 FROM ghcr.io/xibosignage/xibo-xmr:1.5 AS xmr
@@ -28,22 +8,13 @@ FROM ghcr.io/xibosignage/xibo-xmr:1.5 AS xmr
 FROM debian:trixie-slim
 COPY --from=upstream / /
 
-# PWA runs on the CMS origin; it can access XMDS without browser CORS workarounds.
-COPY --from=pwa-builder /src/packages/pwa/dist/ /var/www/cms/web/player/pwa/
-COPY --from=pwa-builder /src/LICENSE /var/www/cms/web/player/pwa/COPYING-AGPL-3.0
 
 COPY --from=xmr /usr/local/ /usr/local/
 COPY --from=xmr /opt/xmr /opt/xmr
-COPY --from=pwa-builder /usr/local/bin/node /usr/local/bin/node
-COPY --from=pwa-builder /src /opt/xibo-player
-COPY player-proxy.mjs /opt/xibo-player/player-proxy.mjs
 COPY --from=xmr /entrypoint.sh /usr/local/bin/xmr-entrypoint.sh
 
 RUN apt-get update && apt-get install -y --no-install-recommends python3 libzmq5 libev4 libxml2 libssl3t64 libcurl4t64 libonig5 libsqlite3-0 util-linux libstdc++6 \
     && rm -rf /var/lib/apt/lists/* \
-    && a2enmod proxy proxy_http \
-    && printf '%s\n' 'ProxyPreserveHost On' 'ProxyPass /player/api/v2/layouts/ http://127.0.0.1:8765/player/api/v2/layouts/' 'ProxyPass /player/api/v2/media/ http://127.0.0.1:8765/player/api/v2/media/' 'ProxyPass /player/api/v2/widgets/ http://127.0.0.1:8765/player/api/v2/widgets/' 'ProxyPass /player/api/v2/dependencies/ http://127.0.0.1:8765/player/api/v2/dependencies/' 'ProxyPass /store/ http://127.0.0.1:8765/store/' 'ProxyPass /system/lan-ip http://127.0.0.1:8765/system/lan-ip' > /etc/apache2/conf-available/xibo-player-proxy.conf \
-    && a2enconf xibo-player-proxy \
     && mkdir -p /data/xibo \
     && rm -rf /var/www/cms/library /var/www/cms/custom /var/www/backup \
               /var/www/cms/web/userscripts /var/www/cms/ca-certs \
@@ -110,7 +81,7 @@ ENV PATH=/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin \
     OPENSSL_CONF=/etc/ssl/openssl-legacy.cnf
 
 LABEL io.hass.type="app" \
-      io.hass.version="0.2.7" \
+      io.hass.version="0.3.0" \
       io.hass.arch="amd64" \
       org.opencontainers.image.source="https://github.com/immortalserg/ha-apps"
 

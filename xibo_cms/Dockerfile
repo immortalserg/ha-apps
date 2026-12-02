@@ -40,7 +40,7 @@ COPY --from=xmr /entrypoint.sh /usr/local/bin/xmr-entrypoint.sh
 RUN apt-get update && apt-get install -y --no-install-recommends python3 libzmq5 libev4 libxml2 libssl3t64 libcurl4t64 libonig5 libsqlite3-0 util-linux libstdc++6 \
     && rm -rf /var/lib/apt/lists/* \
     && a2enmod proxy proxy_http \
-    && printf '%s\n' 'ProxyPreserveHost On' 'ProxyPass /store/ http://127.0.0.1:8765/store/' 'ProxyPass /player/api/v2/ http://127.0.0.1:8765/player/api/v2/' 'ProxyPass /system/lan-ip http://127.0.0.1:8765/system/lan-ip' > /etc/apache2/conf-available/xibo-player-proxy.conf \
+    && printf '%s\n' 'ProxyPreserveHost On' 'ProxyPass /store/ http://127.0.0.1:8765/store/' 'ProxyPass /system/lan-ip http://127.0.0.1:8765/system/lan-ip' > /etc/apache2/conf-available/xibo-player-proxy.conf \
     && a2enconf xibo-player-proxy \
     && mkdir -p /data/xibo \
     && rm -rf /var/www/cms/library /var/www/cms/custom /var/www/backup \
@@ -108,7 +108,7 @@ ENV PATH=/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin \
     OPENSSL_CONF=/etc/ssl/openssl-legacy.cnf
 
 LABEL io.hass.type="app" \
-      io.hass.version="0.2.5" \
+      io.hass.version="0.2.6" \
       io.hass.arch="amd64" \
       org.opencontainers.image.source="https://github.com/immortalserg/ha-apps"
 

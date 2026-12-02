@@ -13,37 +13,6 @@ VOLUME_ROOT = Path("/data/xibo")
 
 
 
-def configure_pwa_embedding(value):
-    """Allow only explicitly configured origins to frame the browser player."""
-    from urllib.parse import urlsplit
-    allowed = []
-    for origin in str(value or "").split():
-        if not origin.isascii() or any(ch.isspace() or ch in "\"'<>&\\" for ch in origin):
-            raise ValueError("Invalid browser player frame origin")
-        parsed = urlsplit(origin)
-        try:
-            port = parsed.port
-        except ValueError as exc:
-            raise ValueError("Invalid browser player port") from exc
-        if (parsed.scheme not in ("http", "https") or not parsed.hostname
-                or parsed.username is not None or parsed.password is not None
-                or parsed.path not in ("", "/") or parsed.query or parsed.fragment
-                or port == 0):
-            raise ValueError("Specify only HTTP(S) origins without path, query or login")
-        allowed.append(origin.rstrip("/"))
-    policy = "frame-ancestors 'self'" + (" " + " ".join(allowed) if allowed else "")
-    content = (
-        "<IfModule mod_headers.c>\n"
-        "  Header always unset X-Frame-Options\n"
-        f'  Header always set Content-Security-Policy "{policy}"\n'
-        "</IfModule>\n"
-    )
-    player_dir = Path("/var/www/cms/web/player/pwa")
-    if not (player_dir / "index.html").is_file():
-        raise ValueError("Bundled Xibo browser player files are missing")
-    (player_dir / ".htaccess").write_text(content, encoding="utf-8")
-
-
 def main():
     try:
         opts = json.loads(OPTIONS.read_text(encoding="utf-8"))
@@ -101,11 +70,6 @@ def main():
     if opts.get("quick_chart_url"):
         mapping["CMS_QUICK_CHART_URL"] = str(opts["quick_chart_url"]).strip()
     os.environ.update(mapping)
-    try:
-        configure_pwa_embedding(opts.get("pwa_frame_origins", ""))
-    except ValueError as err:
-        print(f"[Xibo CMS] Browser player setup: {err}", file=sys.stderr)
-        return 1
     print("[Xibo CMS] Starting bundled XMR and CMS with external MySQL", flush=True)
     return supervise()
 
@@ -122,10 +86,6 @@ def supervise():
     signal.signal(signal.SIGINT, stop)
     try:
         children.append(subprocess.Popen(["/usr/local/bin/xmr-entrypoint.sh"], start_new_session=True))
-        cache = VOLUME_ROOT / "player-cache"
-        cache.mkdir(exist_ok=True)
-        os.chown(cache, 33, 33)
-        children.append(subprocess.Popen(["runuser", "-u", "www-data", "--", "/usr/local/bin/node", "/opt/xibo-player/player-proxy.mjs"], start_new_session=True))
         children.append(subprocess.Popen(["/entrypoint.sh"], start_new_session=True))
         while not stopping:
             for child in children:

@@ -5,11 +5,14 @@ const opts=JSON.parse(fs.readFileSync('/data/options.json','utf8'));
 const cms=new URL(opts.cms_url);
 if (!['http:','https:'].includes(cms.protocol)||cms.username||cms.password||cms.pathname!=='/'||cms.search||cms.hash) throw Error('CMS must be an HTTP(S) origin');
 const origins=(opts.pwa_frame_origins||'').split(/\s+/).filter(Boolean).map(s=>{const u=new URL(s);if(!['http:','https:'].includes(u.protocol)||u.origin!==s)throw Error('Invalid frame origin');return u.origin;});
-const app=createProxyApp({pwaPath:'/opt/xibo-player/packages/pwa/dist',dataDir:'/data/player',pwaConfig:{cmsUrl:cms.origin},appVersion:'0.1.0'});
+const app=createProxyApp({pwaPath:'/opt/xibo-player/packages/pwa/dist',dataDir:'/data/player',pwaConfig:{cmsUrl:cms.origin},appVersion:'0.1.1'});
 http.createServer((req,res)=>{
  const u=new URL(req.url,'http://localhost');
  res.setHeader('Content-Security-Policy',"frame-ancestors 'self' "+origins.join(' '));
  const p=u.pathname;
+ if(p==='/config' && req.method==='POST'){req.resume();res.writeHead(200,{'Content-Type':'application/json'});return res.end(JSON.stringify({ok:true}));}
+ // REST authentication is not supported by this CMS; fall back to XMDS.
+ if(p==='/player/api/v2/auth'){res.writeHead(404);return res.end();}
  if(p==='/xmds-proxy'){u.searchParams.set('cms',cms.origin);req.url=u.pathname+u.search;}
  else if(p==='/xmds.php'){u.pathname='/xmds-proxy';u.searchParams.set('cms',cms.origin);req.url=u.pathname+u.search;}
  else if(!(p==='/'||p.startsWith('/player/')||p.startsWith('/store/')||/^\/player\/api\/v2\/(layouts|media|widgets|dependencies)\//.test(p)||p==='/system/lan-ip')){res.writeHead(404);return res.end();}

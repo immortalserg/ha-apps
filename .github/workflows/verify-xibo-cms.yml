@@ -74,6 +74,7 @@ jobs:
           grep -qi xibo /tmp/xibo-page
           curl -fsSL --max-time 10 http://127.0.0.1:18088/player/pwa/ -o /tmp/xibo-pwa
           grep -qi '<html' /tmp/xibo-pwa
+          curl -fsS http://127.0.0.1:18088/store/list | python3 -c 'import json,sys; assert isinstance(json.load(sys.stdin)["files"],list)'
           docker exec -u www-data xibo-app python3 -c 'import tempfile; f=tempfile.TemporaryFile(dir="/var/www/cms/library/temp"); f.write(b"test"); f.close()'
           docker exec xibo-app python3 -c 'import socket; [socket.create_connection(("127.0.0.1", p), 5).close() for p in (8081,9505)]'
           docker restart xibo-app

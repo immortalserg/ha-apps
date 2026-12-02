@@ -46,3 +46,6 @@ The add-on now builds and hosts the third-party [xiboplayer PWA](https://github.
 To embed the PWA inside an HA Lovelace card, set `pwa_frame_origins` in the add-on options to the **origin** of the HA interface, e.g. `https://ha.example.org` or `http://192.168.1.20:8123` (space-separated for more than one origin). The generated frame-ancestors policy applies **only to the player** and defaults to same-origin. Use HTTPS for the player if your HA dashboard uses HTTPS; browsers block HTTPS→HTTP iframes. In Xibo Browser Player card use the PWA URL above. The first screen needs manual registration and authorization in CMS.
 
 XMR WebSocket remains unavailable from outside the add-on; polling mode is expected. TV browsers may restrict third-party iframe storage and service workers. Test before production deployment.
+
+### Experimental HTTP player (0.2.4)
+On trusted isolated LANs the bundled player can generate XMR RSA keys using node-forge when Web Crypto SubtleCrypto is unavailable. HTTPS still uses native Web Crypto. No browser flags are required for key generation. Service Worker and other secure-context APIs remain unavailable on HTTP; full playback without them is not yet verified. HTTP does not protect credentials or media in transit. The AGPL player modification is in `patch-player-http.py`, applied to the pinned upstream revision in the Dockerfile.

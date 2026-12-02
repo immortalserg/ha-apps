@@ -20,6 +20,7 @@ FROM node:24-bookworm-slim
 WORKDIR /opt/xibo-player
 COPY --from=pwa-builder /src /opt/xibo-player
 COPY run.mjs .
-LABEL io.hass.type="app" io.hass.version="0.1.5" io.hass.arch="amd64"
+RUN node --check run.mjs
+LABEL io.hass.type="app" io.hass.version="0.1.6" io.hass.arch="amd64"
 EXPOSE 8089 8091 8092 8093 8094 8095 8096 8097 8098
 CMD ["node","run.mjs"]

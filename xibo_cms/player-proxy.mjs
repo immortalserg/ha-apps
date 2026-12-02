@@ -2,10 +2,10 @@
 import { createProxyApp } from './packages/proxy/src/index.js';
 import http from 'node:http';
 const cms = 'http://127.0.0.1';
-const app = createProxyApp({pwaPath:'/var/www/cms/web/player/pwa', dataDir:'/data/xibo/player-cache', pwaConfig:{cmsUrl:cms}, appVersion:'0.2.5'});
+const app = createProxyApp({pwaPath:'/var/www/cms/web/player/pwa', dataDir:'/data/xibo/player-cache', pwaConfig:{cmsUrl:cms}, appVersion:'0.2.6'});
 http.createServer((req,res)=>{
   const path = new URL(req.url,cms).pathname;
-  if (!(path.startsWith('/store/') || path.startsWith('/player/api/v2/') || path === '/system/lan-ip')) {
+  if (!(path.startsWith('/store/') || path === '/system/lan-ip')) {
     res.writeHead(404); return res.end();
   }
   // Never allow the cache proxy to fetch arbitrary hosts.

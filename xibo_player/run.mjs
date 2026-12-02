@@ -12,7 +12,7 @@ http.createServer((req,res)=>{
  const p=u.pathname;
  if(p==='/xmds-proxy'){u.searchParams.set('cms',cms.origin);req.url=u.pathname+u.search;}
  else if(p==='/xmds.php'){u.pathname='/xmds-proxy';u.searchParams.set('cms',cms.origin);req.url=u.pathname+u.search;}
- else if(!(p==='/'||p.startsWith('/player/')||p.startsWith('/store/')||p==='/system/lan-ip')){res.writeHead(404);return res.end();}
+ else if(!(p==='/'||p.startsWith('/player/')||p.startsWith('/store/')||/^\/player\/api\/v2\/(layouts|media|widgets|dependencies)\//.test(p)||p==='/system/lan-ip')){res.writeHead(404);return res.end();}
  if(!['GET','HEAD','POST','OPTIONS'].includes(req.method)){res.writeHead(405);return res.end();}
  const direct=req.headers['x-cms-download-url'];
  if(direct){try{const target=new URL(direct);if(target.origin!==cms.origin||target.pathname!=='/xmds.php'||target.username||target.password)throw Error();}catch{res.writeHead(403);return res.end();}}

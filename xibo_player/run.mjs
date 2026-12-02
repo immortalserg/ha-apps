@@ -5,7 +5,7 @@ const opts=JSON.parse(fs.readFileSync('/data/options.json','utf8'));
 const cms=new URL(opts.cms_url);
 if (!['http:','https:'].includes(cms.protocol)||cms.username||cms.password||cms.pathname!=='/'||cms.search||cms.hash) throw Error('CMS must be an HTTP(S) origin');
 const origins=(opts.pwa_frame_origins||'').split(/\s+/).filter(Boolean).map(s=>{const u=new URL(s);if(!['http:','https:'].includes(u.protocol)||u.origin!==s)throw Error('Invalid frame origin');return u.origin;});
-const app=createProxyApp({pwaPath:'/opt/xibo-player/packages/pwa/dist',dataDir:'/data/player',pwaConfig:{cmsUrl:cms.origin},appVersion:'0.1.4'});
+const app=createProxyApp({pwaPath:'/opt/xibo-player/packages/pwa/dist',dataDir:'/data/player',pwaConfig:{cmsUrl:cms.origin},appVersion:'0.1.5'});
 const handler=(req,res)=>{
  const u=new URL(req.url,'http://localhost');
  res.setHeader('Content-Security-Policy',"frame-ancestors 'self' "+origins.join(' '));

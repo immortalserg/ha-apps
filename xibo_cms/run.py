@@ -122,6 +122,10 @@ def supervise():
     signal.signal(signal.SIGINT, stop)
     try:
         children.append(subprocess.Popen(["/usr/local/bin/xmr-entrypoint.sh"], start_new_session=True))
+        cache = VOLUME_ROOT / "player-cache"
+        cache.mkdir(exist_ok=True)
+        os.chown(cache, 33, 33)
+        children.append(subprocess.Popen(["runuser", "-u", "www-data", "--", "/usr/local/bin/node", "/opt/xibo-player/player-proxy.mjs"], start_new_session=True))
         children.append(subprocess.Popen(["/entrypoint.sh"], start_new_session=True))
         while not stopping:
             for child in children:

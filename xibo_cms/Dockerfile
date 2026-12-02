@@ -11,11 +11,13 @@ RUN git clone https://github.com/xiboplayer/xiboplayer.git /src \
     && git -C /src checkout "${XIBO_PWA_SHA}"
 WORKDIR /src
 COPY patch-player-http.py /tmp/patch-player-http.py
+COPY patch-player-proxy.py /tmp/patch-player-proxy.py
 RUN npm install --global pnpm@10.27.0 \
     && pnpm install --frozen-lockfile \
     && pnpm --filter @xiboplayer/crypto add --save-exact node-forge@1.3.3 \
     && python3 /tmp/patch-player-http.py \
     && node --input-type=module -e 'import {createPublicKey,createPrivateKey,webcrypto} from "node:crypto"; import {generateRsaKeyPair} from "./packages/crypto/src/rsa.js"; Object.defineProperty(globalThis,"crypto",{value:{getRandomValues:webcrypto.getRandomValues.bind(webcrypto)},configurable:true}); const k=await generateRsaKeyPair(); if (!createPublicKey(k.publicKeyPem).equals(createPublicKey(createPrivateKey(k.privateKeyPem)))) process.exit(1);' \
+    && python3 /tmp/patch-player-proxy.py \
     && pnpm run build:pwa \
     && test -f packages/pwa/dist/index.html
 
@@ -40,7 +42,7 @@ COPY --from=xmr /entrypoint.sh /usr/local/bin/xmr-entrypoint.sh
 RUN apt-get update && apt-get install -y --no-install-recommends python3 libzmq5 libev4 libxml2 libssl3t64 libcurl4t64 libonig5 libsqlite3-0 util-linux libstdc++6 \
     && rm -rf /var/lib/apt/lists/* \
     && a2enmod proxy proxy_http \
-    && printf '%s\n' 'ProxyPreserveHost On' 'ProxyPass /store/ http://127.0.0.1:8765/store/' 'ProxyPass /system/lan-ip http://127.0.0.1:8765/system/lan-ip' > /etc/apache2/conf-available/xibo-player-proxy.conf \
+    && printf '%s\n' 'ProxyPreserveHost On' 'ProxyPass /player/api/v2/layouts/ http://127.0.0.1:8765/player/api/v2/layouts/' 'ProxyPass /player/api/v2/media/ http://127.0.0.1:8765/player/api/v2/media/' 'ProxyPass /player/api/v2/widgets/ http://127.0.0.1:8765/player/api/v2/widgets/' 'ProxyPass /player/api/v2/dependencies/ http://127.0.0.1:8765/player/api/v2/dependencies/' 'ProxyPass /store/ http://127.0.0.1:8765/store/' 'ProxyPass /system/lan-ip http://127.0.0.1:8765/system/lan-ip' > /etc/apache2/conf-available/xibo-player-proxy.conf \
     && a2enconf xibo-player-proxy \
     && mkdir -p /data/xibo \
     && rm -rf /var/www/cms/library /var/www/cms/custom /var/www/backup \
@@ -108,7 +110,7 @@ ENV PATH=/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin \
     OPENSSL_CONF=/etc/ssl/openssl-legacy.cnf
 
 LABEL io.hass.type="app" \
-      io.hass.version="0.2.6" \
+      io.hass.version="0.2.7" \
       io.hass.arch="amd64" \
       org.opencontainers.image.source="https://github.com/immortalserg/ha-apps"
 

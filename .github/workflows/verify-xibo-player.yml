@@ -19,7 +19,7 @@ jobs:
           set -euxo pipefail
           mkdir -p /tmp/player-data
           echo '{"cms_url":"http://192.0.2.1:8088","pwa_frame_origins":"http://192.0.2.2:8123"}' > /tmp/player-data/options.json
-          docker run -d --name player -p 18089:8089 -p 18091:8091 -v /tmp/player-data:/data xibo-player-test
+          docker run -d --name player -p 18089:8089 -p 18091:8091 -p 18092:8092 -v /tmp/player-data:/data xibo-player-test
           for i in $(seq 1 30); do
             if curl -fsS http://localhost:18089/store/list > /tmp/list.json; then break; fi
             sleep 2
@@ -31,6 +31,14 @@ jobs:
           curl -fsS --max-time 5 http://localhost:18089/store/player/api/v2/widgets/5/10/3 | grep -F 'widget smoke test'
           curl -fsS --max-time 5 http://localhost:18091/player/ | grep -qi '<html'
           curl -fsS --max-time 5 http://localhost:18091/store/player/api/v2/widgets/5/10/3 | grep -F 'widget smoke test'
+          curl -fsS http://localhost:18091/fixed-display | python3 -c 'import json,sys; assert json.load(sys.stdin)["config"] is None'
+          echo '{"cmsUrl":"http://192.0.2.1:8088","cmsKey":"test","displayName":"Display 1","hardwareKey":"pwa-test-123456","xmrChannel":"test-channel","xmrPubKey":"test-public","xmrPrivKey":"test-private"}' > /tmp/identity.json
+          curl -fsS -H 'Origin: http://localhost:18091' -H 'Content-Type: application/json' --data-binary @/tmp/identity.json http://localhost:18091/fixed-display
+          curl -fsS http://localhost:18091/fixed-display | python3 -c 'import json,sys; assert json.load(sys.stdin)["config"]["hardwareKey"]=="pwa-test-123456"'
+          curl -fsS http://localhost:18092/fixed-display | python3 -c 'import json,sys; assert json.load(sys.stdin)["config"] is None'
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:18089/fixed-display)" = 404
+          sed 's/pwa-test-123456/pwa-other-123456/' /tmp/identity.json > /tmp/other.json
+          test "$(curl -s -o /dev/null -w '%{http_code}' -H 'Origin: http://localhost:18091' -H 'Content-Type: application/json' --data-binary @/tmp/other.json http://localhost:18091/fixed-display)" = 409
           curl -fsS -D /tmp/headers http://localhost:18089/player/ -o /dev/null
           grep -Fi "frame-ancestors 'self' http://192.0.2.2:8123" /tmp/headers
           test "$(curl -sS -o /dev/null -w '%{http_code}' --max-time 5 http://localhost:18089/player/api/v2/health)" = 404

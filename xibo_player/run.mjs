@@ -12,7 +12,7 @@ http.createServer((req,res)=>{
  const p=u.pathname;
  if(p==='/config' && req.method==='POST'){req.resume();res.writeHead(200,{'Content-Type':'application/json'});return res.end(JSON.stringify({ok:true}));}
  // REST authentication is not supported by this CMS; fall back to XMDS.
- if(p==='/player/api/v2/auth'){res.writeHead(404);return res.end();}
+ if(p==='/player/api/v2/auth'||p==='/player/api/v2/health'){res.writeHead(404);return res.end();}
  if(p==='/xmds-proxy'){u.searchParams.set('cms',cms.origin);req.url=u.pathname+u.search;}
  else if(p==='/xmds.php'){u.pathname='/xmds-proxy';u.searchParams.set('cms',cms.origin);req.url=u.pathname+u.search;}
  else if(!(p==='/'||p.startsWith('/player/')||p.startsWith('/store/')||/^\/player\/api\/v2\/(layouts|media|widgets|dependencies)\//.test(p)||p==='/system/lan-ip')){res.writeHead(404);return res.end();}

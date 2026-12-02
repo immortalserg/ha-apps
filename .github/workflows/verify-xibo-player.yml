@@ -1,0 +1,34 @@
+name: Verify standalone Xibo Player
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'xibo_player/**'
+      - '.github/workflows/verify-xibo-player.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t xibo-player-test ./xibo_player
+      - name: HTTP smoke test
+        run: |
+          mkdir -p /tmp/player-data
+          echo '{"cms_url":"http://192.0.2.1:8088","pwa_frame_origins":"http://192.0.2.2:8123"}' > /tmp/player-data/options.json
+          docker run -d --name player -p 18089:8089 -v /tmp/player-data:/data xibo-player-test
+          for i in $(seq 1 30); do
+            if curl -fsS http://localhost:18089/store/list > /tmp/list.json; then break; fi
+            sleep 2
+          done
+          python3 -c 'import json; assert isinstance(json.load(open("/tmp/list.json"))["files"],list)'
+          curl -fsS http://localhost:18089/player/ > /tmp/player.html
+          grep -qi '<html' /tmp/player.html
+          curl -fsS -D /tmp/headers http://localhost:18089/player/ -o /dev/null
+          grep -Fi "frame-ancestors 'self' http://192.0.2.2:8123" /tmp/headers
+          test "$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 http://localhost:18089/player/api/v2/health)" = 404
+          test "$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 -H 'X-Cms-Download-Url: http://example.org/xmds.php' http://localhost:18089/player/api/v2/media/file/test)" = 403
+      - if: always()
+        run: docker logs player || true

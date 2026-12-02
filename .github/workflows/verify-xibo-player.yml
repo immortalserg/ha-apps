@@ -19,7 +19,7 @@ jobs:
           set -euxo pipefail
           mkdir -p /tmp/player-data
           echo '{"cms_url":"http://192.0.2.1:8088","pwa_frame_origins":"http://192.0.2.2:8123"}' > /tmp/player-data/options.json
-          docker run -d --name player -p 18089:8089 -v /tmp/player-data:/data xibo-player-test
+          docker run -d --name player -p 18089:8089 -p 18090:8090 -v /tmp/player-data:/data xibo-player-test
           for i in $(seq 1 30); do
             if curl -fsS http://localhost:18089/store/list > /tmp/list.json; then break; fi
             sleep 2
@@ -29,6 +29,8 @@ jobs:
           grep -qi '<html' /tmp/player.html
           curl -fsS --max-time 5 -X PUT -H 'Content-Type: text/html' --data-binary '<html>widget smoke test</html>' http://localhost:18089/store/player/api/v2/widgets/5/10/3
           curl -fsS --max-time 5 http://localhost:18089/store/player/api/v2/widgets/5/10/3 | grep -F 'widget smoke test'
+          curl -fsS --max-time 5 http://localhost:18090/player/ | grep -qi '<html'
+          curl -fsS --max-time 5 http://localhost:18090/store/player/api/v2/widgets/5/10/3 | grep -F 'widget smoke test'
           curl -fsS -D /tmp/headers http://localhost:18089/player/ -o /dev/null
           grep -Fi "frame-ancestors 'self' http://192.0.2.2:8123" /tmp/headers
           test "$(curl -sS -o /dev/null -w '%{http_code}' --max-time 5 http://localhost:18089/player/api/v2/health)" = 404

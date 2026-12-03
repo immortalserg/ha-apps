@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.1.9
+
+- Maintenance release to verify standard Home Assistant app updates.
+- FinWorkspace remains at 1.7.0; no new database migrations.
+
 ## 1.1.8
 
 - Update FinWorkspace to 1.7.0.

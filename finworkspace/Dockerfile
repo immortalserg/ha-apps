@@ -1,7 +1,7 @@
 FROM ghcr.io/immortalserg/finworkspace:1.7.0
 
 LABEL io.hass.type="app" \
-      io.hass.version="1.1.8" \
+      io.hass.version="1.1.9" \
       io.hass.arch="amd64|aarch64" \
       org.opencontainers.image.source="https://github.com/immortalserg/ha-apps"
 

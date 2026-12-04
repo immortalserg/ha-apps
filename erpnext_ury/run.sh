@@ -20,12 +20,21 @@ MYSQL_PWD="$dbpass" mariadb -h "$dbhost" -P "$dbport" -u "$dbuser" -e 'SELECT 1'
 if [ ! -f /data/sites/apps.txt ]; then cp sites/apps.txt /data/sites/; fi
 if [ ! -L sites ]; then cp sites/apps.txt /data/sites/apps.txt; fi
 if [ -d sites ] && [ ! -L sites ]; then
+  if [ ! -f /data/sites/common_site_config.json ] && [ -f sites/common_site_config.json ]; then
+    cp sites/common_site_config.json /data/sites/common_site_config.json
+  fi
   rm -rf /data/sites/assets
   cp -a sites/assets /data/sites/assets
   rm -rf sites
   ln -s /data/sites sites
 fi
+if [ ! -f /data/sites/common_site_config.json ]; then
+  printf '{}\n' > /data/sites/common_site_config.json
+fi
 chown -R frappe:frappe /data/sites /data/logs
+chmod 755 /data/sites
+chmod 600 /data/sites/common_site_config.json
+export HOME=/home/frappe
 gosu frappe bench set-config -g db_host "$dbhost"
 gosu frappe bench set-config -g -p db_port "$dbport"
 gosu frappe bench set-config -g redis_cache redis://127.0.0.1:13000

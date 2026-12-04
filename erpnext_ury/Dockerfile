@@ -1,6 +1,6 @@
 FROM python:3.11-bookworm
 ENV DEBIAN_FRONTEND=noninteractive PATH=/opt/node/bin:$PATH
-RUN apt-get update && apt-get install -y --no-install-recommends mariadb-server mariadb-client redis-server nginx supervisor git curl ca-certificates build-essential pkg-config libmariadb-dev libffi-dev libssl-dev libjpeg-dev zlib1g-dev libldap2-dev libsasl2-dev libpq-dev libxml2-dev libxslt1-dev libpango1.0-dev libcairo2-dev libgif-dev librsvg2-dev wkhtmltopdf cron jq gosu && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends mariadb-client redis-server nginx supervisor git curl ca-certificates build-essential pkg-config libmariadb-dev libffi-dev libssl-dev libjpeg-dev zlib1g-dev libldap2-dev libsasl2-dev libpq-dev libxml2-dev libxslt1-dev libpango1.0-dev libcairo2-dev libgif-dev librsvg2-dev wkhtmltopdf cron jq gosu && rm -rf /var/lib/apt/lists/*
 RUN mkdir -p /opt/node && curl -fsSL https://nodejs.org/dist/v22.16.0/node-v22.16.0-linux-x64.tar.xz | tar -xJ --strip-components=1 -C /opt/node && npm install -g yarn@1.22.22
 RUN pip install --no-cache-dir frappe-bench && useradd -m -s /bin/bash frappe
 USER frappe

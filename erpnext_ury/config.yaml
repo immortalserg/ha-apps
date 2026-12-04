@@ -1,5 +1,5 @@
 name: ERPNext + URY
-version: "0.1.3"
+version: "0.1.4"
 image: ghcr.io/immortalserg/erpnext-ury-ha
 slug: erpnext_ury
 description: Experimental self-hosted restaurant ERP and POS
@@ -17,11 +17,25 @@ options:
   admin_password: ""
   mysql_host: core-mariadb
   mysql_port: 3306
-  mysql_admin_user: ""
-  mysql_admin_password: ""
+  mysql_database: erpnext
+  mysql_user: erpnext
+  mysql_password: ""
+  redis_external: true
+  redis_host: 3b88f413-redis
+  redis_port: 6379
+  redis_password: ""
+  redis_cache_db: 4
+  redis_queue_db: 5
 schema:
   admin_password: password
   mysql_host: str
   mysql_port: port
-  mysql_admin_user: str
-  mysql_admin_password: password
+  mysql_database: str
+  mysql_user: str
+  mysql_password: password
+  redis_external: bool
+  redis_host: str
+  redis_port: port
+  redis_password: password
+  redis_cache_db: int(0,15)
+  redis_queue_db: int(0,15)

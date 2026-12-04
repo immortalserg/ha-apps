@@ -1,0 +1,18 @@
+name: ERPNext + URY
+version: "0.1.0"
+slug: erpnext_ury
+description: Experimental self-hosted restaurant ERP and POS
+url: https://github.com/immortalserg/ha-apps/tree/main/erpnext_ury
+arch:
+  - amd64
+startup: application
+boot: auto
+init: false
+stage: experimental
+ports:
+  8075/tcp: 8075
+webui: http://[HOST]:[PORT:8075]
+options:
+  admin_password: ""
+schema:
+  admin_password: password

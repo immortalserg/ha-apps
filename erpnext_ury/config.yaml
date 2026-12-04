@@ -1,5 +1,6 @@
 name: ERPNext + URY
-version: "0.1.1"
+version: "0.1.2"
+image: ghcr.io/immortalserg/erpnext-ury-ha
 slug: erpnext_ury
 description: Experimental self-hosted restaurant ERP and POS
 url: https://github.com/immortalserg/ha-apps/tree/main/erpnext_ury

@@ -1,5 +1,5 @@
 name: ERPNext + URY
-version: "0.1.0"
+version: "0.1.1"
 slug: erpnext_ury
 description: Experimental self-hosted restaurant ERP and POS
 url: https://github.com/immortalserg/ha-apps/tree/main/erpnext_ury
@@ -14,5 +14,13 @@ ports:
 webui: http://[HOST]:[PORT:8075]
 options:
   admin_password: ""
+  mysql_host: core-mariadb
+  mysql_port: 3306
+  mysql_admin_user: ""
+  mysql_admin_password: ""
 schema:
   admin_password: password
+  mysql_host: str
+  mysql_port: port
+  mysql_admin_user: str
+  mysql_admin_password: password

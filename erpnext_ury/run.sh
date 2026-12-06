@@ -74,6 +74,10 @@ done
 gosu frappe bench --site restaurant.local migrate
 gosu frappe bench use restaurant.local
 gosu frappe bench --site restaurant.local enable-scheduler
+# Nginx needs traversal of the site and read access to public files only.
+chmod o+x /data /data/sites/restaurant.local
+chmod -R a+rX /data/sites/restaurant.local/public/files
+chmod a+x /data/sites/restaurant.local/public
 cleanup
 if [ "$(jq -r '.redis_external' /data/options.json)" = true ]; then
   sed '/^\[program:cache\]/,/^\[program:web\]/{ /^\[program:web\]/!d; }' /etc/supervisor/restaurant.conf > /tmp/restaurant.conf

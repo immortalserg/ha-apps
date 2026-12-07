@@ -7,6 +7,7 @@ import urllib.request
 from pathlib import Path
 
 MODELS = {
+    "letz-mt-gemma2-2b": ("mirix/etamin-Letz-MT-gemma2-2b-en-lb-GGUF", "etamin_Letz_MT_gemma2_2b_en_lb-Q8_0.gguf"),
     "gemma3-1b": ("libretranslate/gemma3", "gemma-3-1b-it-q4_0.gguf"),
     "gemma3-4b": ("libretranslate/gemma3", "gemma-3-4b-it-q4_0.gguf"),
     "gemma3-12b": ("libretranslate/gemma3", "gemma-3-12b-it-q4_0.gguf"),

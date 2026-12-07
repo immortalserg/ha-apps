@@ -7,5 +7,6 @@ FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends python3 ca-certificates libssl3 libgomp1 libstdc++6 && rm -rf /var/lib/apt/lists/*
 COPY --from=builder /build/target/release/ltengine /usr/local/bin/ltengine
 COPY start.py /start.py
+COPY download.py /download.py
 ENV HF_HOME=/data/models
 ENTRYPOINT ["python3","/start.py"]

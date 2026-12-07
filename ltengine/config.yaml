@@ -1,5 +1,5 @@
 name: LTEngine
-version: "0.1.0"
+version: "0.1.1"
 slug: ltengine
 description: Experimental local LLM translation API with Luxembourgish support
 url: https://github.com/immortalserg/ha-apps

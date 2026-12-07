@@ -7,7 +7,7 @@ from pathlib import Path
 
 options = json.loads(Path("/data/options.json").read_text())
 Path("/data/models").mkdir(parents=True, exist_ok=True)
-args = ["ltengine", "--host", "0.0.0.0", "--port", "5050", "--cpu", "-m", options["model"], "--char-limit", str(options["char_limit"])]
+args = ["ltengine", "--host", "0.0.0.0", "--port", "5050", "--cpu", "-m", "gemma3-4b" if options["model"] == "letz-mt-gemma2-2b" else options["model"], "--char-limit", str(options["char_limit"])]
 file = options.get("model_file", "").strip()
 if file:
     path = Path("/share/ltengine") / file

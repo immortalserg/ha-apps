@@ -1,4 +1,4 @@
-# ImmortalSerg Home Assistant Apps
+# Home Assistant Apps
 
 Общий каталог: https://github.com/immortalserg/ha-apps
 

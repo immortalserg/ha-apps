@@ -27,12 +27,22 @@ jobs:
             sleep 2
           done
           docker exec pg psql -U postgres -v ON_ERROR_STOP=1 -c "CREATE ROLE odoo LOGIN CREATEDB PASSWORD 'test-odoo';"
+          docker exec pg psql -U postgres -v ON_ERROR_STOP=1 -c "CREATE DATABASE homeassistant OWNER odoo;"
           mkdir -p "$RUNNER_TEMP/odoo-data"
-          echo '{"db_host":"pg","db_port":5432,"db_user":"odoo","db_password":"test-odoo","db_sslmode":"disable"}' > "$RUNNER_TEMP/odoo-data/options.json"
+          echo '{"db_host":"pg","db_port":5432,"db_user":"odoo","db_password":"test-odoo","db_sslmode":"disable","master_password":"ci-master-secret","db_filter":"^odoo.*$","list_db":true}' > "$RUNNER_TEMP/odoo-data/options.json"
           docker run -d --name odoo-ha --network odoo-test -v "$RUNNER_TEMP/odoo-data:/data" -p 127.0.0.1:8069:8069 odoo-ha-test
           for i in $(seq 1 90); do
             if curl -fsS http://127.0.0.1:8069/web/database/selector >/dev/null; then
               docker exec odoo-ha test ! -e /data/postgresql/PG_VERSION
+              docker exec odoo-ha grep -Fx 'admin_passwd = ci-master-secret' /run/odoo-ha.conf
+              docker exec odoo-ha grep -Fx 'dbfilter = ^odoo.*
+            fi
+            sleep 2
+          done
+          exit 1
+      - if: always()
+        run: docker logs odoo-ha || true
+ /run/odoo-ha.conf
               exit 0
             fi
             sleep 2

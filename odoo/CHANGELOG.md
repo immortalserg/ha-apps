@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.5
+
+- Configure master password, database name filter and database manager visibility from HA.
+- Preserve the existing generated master password when no override is supplied.
+
 ## 0.1.4
 
 - External PostgreSQL only; remove embedded server and all additional APT dependencies.

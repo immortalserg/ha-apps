@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.4
+
+- External PostgreSQL only; remove embedded server and all additional APT dependencies.
+- Preserve existing data directories; no automatic database migration or deletion.
+- Test external PostgreSQL 16 and 17.
+
 ## 0.1.3
 
 - Restore the signed PostgreSQL PGDG repository to match the upstream Odoo image client packages and install PostgreSQL 16 without mixing incompatible common packages.

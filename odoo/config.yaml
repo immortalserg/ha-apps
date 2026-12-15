@@ -1,7 +1,7 @@
 name: Odoo Community
-version: "0.1.3"
+version: "0.1.4"
 slug: odoo
-description: Local Odoo 19 Community with PostgreSQL
+description: Odoo 19 Community with external PostgreSQL
 url: https://github.com/immortalserg/ha-apps/tree/main/odoo
 arch:
   - amd64
@@ -14,14 +14,12 @@ ports_description:
   8069/tcp: Odoo web interface
 webui: http://[HOST]:[PORT:8069]
 options:
-  db_mode: internal
   db_host: ""
   db_port: 5432
   db_user: odoo
   db_password: ""
   db_sslmode: prefer
 schema:
-  db_mode: list(internal|external)
   db_host: str
   db_port: port
   db_user: str

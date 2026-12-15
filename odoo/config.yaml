@@ -1,0 +1,17 @@
+name: Odoo Community
+version: "0.1.0"
+slug: odoo
+description: Local Odoo 19 Community with PostgreSQL
+url: https://github.com/immortalserg/ha-apps/tree/main/odoo
+arch:
+  - amd64
+startup: application
+boot: auto
+init: false
+ports:
+  8069/tcp: 8069
+ports_description:
+  8069/tcp: Odoo web interface
+webui: http://[HOST]:[PORT:8069]
+options: {}
+schema: {}

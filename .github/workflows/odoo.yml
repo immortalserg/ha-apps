@@ -1,0 +1,25 @@
+name: Odoo app CI
+on:
+  push:
+    paths: ['odoo/**', '.github/workflows/odoo.yml']
+  pull_request:
+    paths: ['odoo/**', '.github/workflows/odoo.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash -n odoo/run.sh
+      - run: docker build -t odoo-ha-test odoo
+      - run: |
+          docker run -d --name odoo-ha -p 127.0.0.1:8069:8069 odoo-ha-test
+          for i in $(seq 1 90); do
+            if curl -fsS http://127.0.0.1:8069/web/database/selector >/dev/null; then exit 0; fi
+            sleep 2
+          done
+          exit 1
+      - if: always()
+        run: docker logs odoo-ha || true

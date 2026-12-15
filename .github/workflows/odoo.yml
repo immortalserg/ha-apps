@@ -23,3 +23,35 @@ jobs:
           exit 1
       - if: always()
         run: docker logs odoo-ha || true
+
+  external:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        pg: ['16', '17']
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t odoo-ha-test odoo
+      - name: Start external PostgreSQL and Odoo
+        run: |
+          docker network create odoo-test
+          docker run -d --name pg --network odoo-test -e POSTGRES_PASSWORD=test-admin postgres:${{ matrix.pg }}
+          for i in $(seq 1 60); do
+            if docker exec pg pg_isready -U postgres; then break; fi
+            sleep 2
+          done
+          docker exec pg psql -U postgres -v ON_ERROR_STOP=1 -c "CREATE ROLE odoo LOGIN CREATEDB PASSWORD 'test-odoo';"
+          mkdir -p "$RUNNER_TEMP/odoo-data"
+          echo '{"db_mode":"external","db_host":"pg","db_port":5432,"db_user":"odoo","db_password":"test-odoo","db_sslmode":"disable"}' > "$RUNNER_TEMP/odoo-data/options.json"
+          docker run -d --name odoo-ha --network odoo-test -v "$RUNNER_TEMP/odoo-data:/data" -p 127.0.0.1:8069:8069 odoo-ha-test
+          for i in $(seq 1 90); do
+            if curl -fsS http://127.0.0.1:8069/web/database/selector >/dev/null; then
+              docker exec odoo-ha test ! -e /data/postgresql/PG_VERSION
+              exit 0
+            fi
+            sleep 2
+          done
+          exit 1
+      - if: always()
+        run: docker logs odoo-ha || true

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.3
+
+- Restore the signed PostgreSQL PGDG repository to match the upstream Odoo image client packages and install PostgreSQL 16 without mixing incompatible common packages.
+
 ## 0.1.2
 
 - Explicit PostgreSQL server dependencies and external PostgreSQL 16/17 CI smoke tests.

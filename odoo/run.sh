@@ -18,28 +18,7 @@ sslmode = o.get('db_sslmode', 'prefer')
 if not all((host, user, password)) or any(c in v for v in (host,user,password) for c in ('\n','\r','\x00')) or not 1 <= port <= 65535:
     raise SystemExit('Invalid external PostgreSQL settings')
 master = o.get('master_password') or ''
-dbfilter = o.get('db_filter', '^odoo.*
-    try:
-        with psycopg2.connect(host=host, port=port, user=user, password=password, dbname='postgres', sslmode=sslmode, connect_timeout=3) as conn:
-            pass
-        conn.close()
-        break
-    except psycopg2.OperationalError:
-        if attempt == 29:
-            raise SystemExit('External PostgreSQL unavailable; check host, credentials and TLS')
-        time.sleep(2)
-cfg = configparser.ConfigParser(interpolation=None)
-cfg['options'] = dict(admin_passwd=master, data_dir='/data/odoo',
-    addons_path='/usr/lib/python3/dist-packages/odoo/addons,/data/custom-addons',
-    http_interface='0.0.0.0', http_port='8069', dbfilter=dbfilter,
-    list_db=str(o.get('list_db', True)))
-cfg['options'].update(db_host=host, db_port=str(port), db_user=user, db_password=password, db_sslmode=sslmode)
-with open('/run/odoo-ha.conf','w') as f:
-    cfg.write(f)
-PY
-chown odoo:odoo /run/odoo-ha.conf
-exec setpriv --reuid=odoo --regid=odoo --init-groups odoo -c /run/odoo-ha.conf
-)
+dbfilter = o.get('db_filter', '^odoo.*$')
 if any(c in v for v in (master, dbfilter) for c in ('\n','\r','\x00')):
     raise SystemExit('Invalid master password or database filter')
 try:
@@ -68,6 +47,10 @@ for attempt in range(30):
         time.sleep(2)
 cfg = configparser.ConfigParser(interpolation=None)
 cfg.read('/run/odoo-ha.conf')
+cfg['options'] = dict(admin_passwd=master, data_dir='/data/odoo',
+    addons_path='/usr/lib/python3/dist-packages/odoo/addons,/opt/smartrestaurant-addons,/data/custom-addons',
+    http_interface='0.0.0.0', http_port='8069', dbfilter=dbfilter,
+    list_db=str(o.get('list_db', True)))
 cfg['options'].update(db_host=host, db_port=str(port), db_user=user, db_password=password, db_sslmode=sslmode)
 with open('/run/odoo-ha.conf','w') as f:
     cfg.write(f)

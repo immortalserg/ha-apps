@@ -1,5 +1,5 @@
 name: Odoo Community
-version: "0.1.5"
+version: "0.1.6"
 slug: odoo
 description: Odoo 19 Community with external PostgreSQL
 url: https://github.com/immortalserg/ha-apps/tree/main/odoo

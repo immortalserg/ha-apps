@@ -35,18 +35,16 @@ jobs:
             if curl -fsS http://127.0.0.1:8069/web/database/selector >/dev/null; then
               docker exec odoo-ha test ! -e /data/postgresql/PG_VERSION
               docker exec odoo-ha grep -Fx 'admin_passwd = ci-master-secret' /run/odoo-ha.conf
-              docker exec odoo-ha grep -Fx 'dbfilter = ^odoo.*
-            fi
-            sleep 2
-          done
-          exit 1
-      - if: always()
-        run: docker logs odoo-ha || true
- /run/odoo-ha.conf
+              docker exec odoo-ha grep -Fx 'dbfilter = ^odoo.*$' /run/odoo-ha.conf
+              docker exec odoo-ha test -f /opt/smartrestaurant-addons/smartrestaurant_core/__manifest__.py
               exit 0
             fi
             sleep 2
           done
           exit 1
+      - name: Install core module in a fresh database
+        run: |
+          docker stop odoo-ha
+          docker run --rm --network odoo-test --entrypoint odoo odoo-ha-test --db_host=pg --db_user=odoo --db_password=test-odoo --db_port=5432 --addons-path=/usr/lib/python3/dist-packages/odoo/addons,/opt/smartrestaurant-addons -d odoo_ci -i smartrestaurant_core --stop-after-init --without-demo=all
       - if: always()
         run: docker logs odoo-ha || true

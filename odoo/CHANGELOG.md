@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.6
+
+- Repair startup script and CI syntax.
+- Bundle initial SmartRestaurant core addon; preserve persistent custom addons.
+- Add core installation smoke test.
+
 ## 0.1.5
 
 - Configure master password, database name filter and database manager visibility from HA.

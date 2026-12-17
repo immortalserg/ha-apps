@@ -4,6 +4,8 @@
 
 ## Приложения
 
+- **Odoo Community (DEV)** — отдельная тестовая установка, порт 8070. [Инструкция](odoo_dev/README.md).
+
 - **Odoo Community (experimental)** — локальная ERP с PostgreSQL. [Инструкция](odoo/README.md).
 
 - **FinWorkspace** — приложение для управления финансами; дополнение Home Assistant теперь разрабатывается и публикуется напрямую из этого репозитория. [Инструкция](finworkspace/README.md).

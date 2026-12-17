@@ -1,0 +1,33 @@
+name: Odoo Community (DEV)
+version: "0.1.6-dev.1"
+slug: odoo_dev
+description: Odoo 19 Community with external PostgreSQL
+url: https://github.com/immortalserg/ha-apps/tree/main/odoo_dev
+arch:
+  - amd64
+startup: application
+boot: manual
+init: false
+ports:
+  8069/tcp: 8070
+ports_description:
+  8069/tcp: Odoo web interface
+webui: http://[HOST]:[PORT:8069]
+options:
+  db_host: ""
+  db_port: 5432
+  db_user: odoo_dev
+  db_password: ""
+  db_sslmode: prefer
+  master_password: ""
+  db_filter: "^odoo_dev(_.*)?$"
+  list_db: true
+schema:
+  db_host: str
+  db_port: port
+  db_user: str
+  db_password: password
+  master_password: password
+  db_filter: str
+  list_db: bool
+  db_sslmode: list(disable|allow|prefer|require|verify-ca|verify-full)

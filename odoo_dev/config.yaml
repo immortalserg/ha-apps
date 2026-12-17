@@ -1,5 +1,5 @@
 name: Odoo Community (DEV)
-version: "0.1.6-dev.2"
+version: "0.1.6-dev.3"
 slug: odoo_dev
 description: Odoo 19 Community with external PostgreSQL
 url: https://github.com/immortalserg/ha-apps/tree/main/odoo_dev
@@ -19,7 +19,6 @@ options:
   db_user: odoo_dev
   db_password: ""
   db_sslmode: prefer
-  master_password: ""
   database_name: odoo_dev
   admin_login: admin@example.com
   admin_password: ""
@@ -30,7 +29,6 @@ schema:
   db_port: port
   db_user: str
   db_password: password
-  master_password: password
   db_sslmode: list(disable|allow|prefer|require|verify-ca|verify-full)
   database_name: str
   admin_login: str

@@ -17,9 +17,7 @@ port = int(o.get('db_port', 5432))
 sslmode = o.get('db_sslmode', 'prefer')
 if not all((host, user, password)) or any(c in v for v in (host,user,password) for c in ('\n','\r','\x00')) or not 1 <= port <= 65535:
     raise SystemExit('Invalid external PostgreSQL settings')
-if user != 'odoo_dev':
-    raise SystemExit('DEV requires PostgreSQL role odoo_dev')
-master = o.get('master_password') or ''
+master = ''
 dbfilter = r'^odoo_dev(_.*)?$'
 name = o.get('database_name', 'odoo_dev')
 if not re.fullmatch(r'odoo_dev(?:_[a-z0-9_]+)?', name):
@@ -31,14 +29,11 @@ try:
 except re.error:
     raise SystemExit('Invalid database filter regular expression')
 secret = Path('/data/master-password')
-if master:
-    secret.write_text(master)
-elif secret.exists() and secret.stat().st_size:
+if secret.exists() and secret.stat().st_size:
     master = secret.read_text().rstrip('\n')
 else:
     master = secrets.token_urlsafe(32)
     secret.write_text(master)
-    print('Initial database master password: ' + master, flush=True)
 secret.chmod(0o600)
 for attempt in range(30):
     try:

@@ -1,0 +1,55 @@
+name: Odoo 20 app CI
+on:
+  push:
+    paths: ['odoo20/**', '.github/workflows/odoo20.yml']
+  pull_request:
+    paths: ['odoo20/**', '.github/workflows/odoo20.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  external:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        pg: ['16', '17']
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash -n odoo20/run.sh
+      - run: docker build -t odoo-ha-test odoo20
+      - name: Start external PostgreSQL and Odoo
+        run: |
+          docker network create odoo-test
+          docker run -d --name pg --network odoo-test -e POSTGRES_PASSWORD=test-admin postgres:${{ matrix.pg }}
+          for i in $(seq 1 60); do
+            if docker exec pg pg_isready -h 127.0.0.1 -U postgres; then break; fi
+            sleep 2
+          done
+          docker exec pg psql -U postgres -v ON_ERROR_STOP=1 -c "CREATE ROLE odoo20 LOGIN CREATEDB PASSWORD 'test-odoo';"
+          docker exec pg psql -U postgres -v ON_ERROR_STOP=1 -c "CREATE DATABASE homeassistant OWNER odoo20;"
+          mkdir -p "$RUNNER_TEMP/share/odoo20/addons/ci_probe"
+          printf '{"name": "CI probe", "version": "20.0.1.0.0", "license": "LGPL-3", "depends": ["base"]}\n' > "$RUNNER_TEMP/share/odoo20/addons/ci_probe/__manifest__.py"
+          touch "$RUNNER_TEMP/share/odoo20/addons/ci_probe/__init__.py"
+          chmod -R a+rX "$RUNNER_TEMP/share"
+          mkdir -p "$RUNNER_TEMP/odoo-data"
+          echo '{"db_host":"pg","db_port":5432,"db_user":"odoo20","db_password":"test-odoo","db_sslmode":"disable","master_password":"ci-master-secret","db_filter":"^o20_.*$","list_db":true}' > "$RUNNER_TEMP/odoo-data/options.json"
+          docker run -d --name odoo-ha --network odoo-test -v "$RUNNER_TEMP/odoo-data:/data" -v "$RUNNER_TEMP/share:/share:ro" -p 127.0.0.1:8069:8069 odoo-ha-test
+          for i in $(seq 1 90); do
+            if curl -fsS http://127.0.0.1:8069/web/database/selector >/dev/null; then
+              docker exec odoo-ha test ! -e /data/postgresql/PG_VERSION
+              docker exec odoo-ha grep -Fx 'admin_passwd = ci-master-secret' /run/odoo-ha.conf
+              docker exec odoo-ha grep -Fx 'dbfilter = ^o20_.*$' /run/odoo-ha.conf
+              docker exec odoo-ha grep -Fx 'addons_path = /usr/lib/python3/dist-packages/odoo/addons,/data/custom-addons,/share/odoo20/addons' /run/odoo-ha.conf
+              exit 0
+            fi
+            sleep 2
+          done
+          exit 1
+      - name: Install module from /share in a fresh database
+        run: |
+          docker stop odoo-ha
+          docker run --rm --network odoo-test -v "$RUNNER_TEMP/share:/share:ro" --entrypoint odoo odoo-ha-test --db_host=pg --db_user=odoo20 --db_password=test-odoo --db_port=5432 --addons-path=/usr/lib/python3/dist-packages/odoo/addons,/share/odoo20/addons -d o20_ci -i ci_probe --stop-after-init
+          docker exec pg psql -U postgres -d o20_ci -Atc "SELECT state FROM ir_module_module WHERE name='ci_probe'" | grep -Fx installed
+      - if: always()
+        run: docker logs odoo-ha || true

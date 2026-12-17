@@ -1,0 +1,36 @@
+name: Odoo 20 Community
+version: "0.1.0"
+slug: odoo20
+description: Odoo 20 Community with external PostgreSQL
+url: https://github.com/immortalserg/ha-apps/tree/main/odoo20
+arch:
+  - amd64
+startup: application
+boot: auto
+init: false
+map:
+  - type: share
+    read_only: true
+ports:
+  8069/tcp: 8071
+ports_description:
+  8069/tcp: Odoo web interface
+webui: http://[HOST]:[PORT:8069]
+options:
+  db_host: ""
+  db_port: 5432
+  db_user: odoo20
+  db_password: ""
+  db_sslmode: prefer
+  master_password: ""
+  db_filter: "^o20_.*$"
+  list_db: true
+schema:
+  db_host: str
+  db_port: port
+  db_user: str
+  db_password: password
+  master_password: password
+  db_filter: str
+  list_db: bool
+  db_sslmode: list(disable|allow|prefer|require|verify-ca|verify-full)

@@ -1,0 +1,36 @@
+name: Odoo DEV CI
+on:
+  push:
+    paths: ['odoo_dev/**', '.github/workflows/odoo-dev.yml']
+  workflow_dispatch:
+jobs:
+  bootstrap:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          bash -n odoo_dev/run.sh
+          sed -n "/^python3 - <<'PY'/,/^PY$/p" odoo_dev/run.sh | sed '1d;$d' > /tmp/startup.py
+          python3 -m py_compile /tmp/startup.py odoo_dev/bootstrap.py
+          docker build -t odoo-dev odoo_dev
+      - run: |
+          docker network create dev-test
+          docker run -d --name pg --network dev-test -e POSTGRES_PASSWORD=test postgres:17
+          for i in $(seq 1 60); do
+            if docker exec pg pg_isready -h 127.0.0.1 -U postgres; then break; fi
+            sleep 2
+          done
+          docker exec pg psql -U postgres -v ON_ERROR_STOP=1 -c "CREATE ROLE odoo_dev LOGIN CREATEDB PASSWORD 'test-dev';"
+          mkdir -p "$RUNNER_TEMP/dev-data"
+          echo '{"db_host":"pg","db_user":"odoo_dev","db_password":"test-dev","database_name":"odoo_dev","admin_login":"test@example.com","admin_password":"test-admin-password","db_sslmode":"disable"}' > "$RUNNER_TEMP/dev-data/options.json"
+          docker run -d --name dev --network dev-test -v "$RUNNER_TEMP/dev-data:/data" -p 127.0.0.1:8070:8069 odoo-dev
+          for i in $(seq 1 180); do
+            if curl -fsS http://127.0.0.1:8070/web/login >/dev/null; then
+              docker exec pg psql -U postgres -d odoo_dev -Atc "SELECT login FROM res_users WHERE login='test@example.com'" | grep -Fx test@example.com
+              exit 0
+            fi
+            sleep 2
+          done
+          exit 1
+      - if: always()
+        run: docker logs dev || true

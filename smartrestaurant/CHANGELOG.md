@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.2
+
+- `smart_restaurant_catalog` (ingredients, recipes, import/export, photos) is installed by default.
+
 ## 0.1.1
 
 - Restart the Odoo app after a fresh clone of the modules, even when the code is the same as before: Odoo may have started while the folder was missing.

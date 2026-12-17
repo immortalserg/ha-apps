@@ -20,7 +20,7 @@ Odoo itself is not modified by this app. Settings written here replace the Libre
 | `odoo_app` | Odoo app to restart after a code change and to find automatically, e.g. `odoo20_dev` or `odoo20`. Empty: never restart |
 | `odoo_url` | Odoo address if it should not be found automatically, e.g. `http://192.168.1.10:8072` |
 | `database`, `login`, `password` | Odoo database and an administrator account |
-| `modules` | Modules to install. `smart_restaurant_translate` brings Base and KDS |
+| `modules` | Modules to install. `smart_restaurant_translate` brings Base and KDS; `smart_restaurant_catalog` adds ingredients, recipes, import/export and photos (installs Manufacturing) |
 | `languages` | Odoo language codes: `ru_RU`, `fr_FR`, `de_DE`, `en_US` … |
 | `libretranslate_url` | LibreTranslate as seen from Odoo, e.g. `http://192.168.1.10:5000` (not `localhost`) |
 | `libretranslate_api_key` | Only if the LibreTranslate server requires a key |

@@ -18,10 +18,12 @@ sslmode = o.get('db_sslmode', 'prefer')
 if not all((host, user, password)) or any(c in v for v in (host,user,password) for c in ('\n','\r','\x00')) or not 1 <= port <= 65535:
     raise SystemExit('Invalid external PostgreSQL settings')
 master = ''
-dbfilter = r'^o20dev(_.*)?$'
 name = o.get('database_name', 'o20dev')
 if not re.fullmatch(r'o20dev(?:_[a-z0-9_]+)?', name):
     raise SystemExit('Invalid DEV database name')
+# Expose exactly the configured database: other o20dev* databases on the same server
+# would otherwise send the browser to the database selector.
+dbfilter = '^' + re.escape(name) + '$'
 if any(c in v for v in (master, dbfilter) for c in ('\n','\r','\x00')):
     raise SystemExit('Invalid master password or database filter')
 try:

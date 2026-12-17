@@ -1,5 +1,5 @@
 name: Odoo 20 Community (DEV)
-version: "0.1.0-dev.1"
+version: "0.1.0-dev.2"
 slug: odoo20_dev
 description: Odoo 20 Community DEV instance with external PostgreSQL
 url: https://github.com/immortalserg/ha-apps/tree/main/odoo20_dev

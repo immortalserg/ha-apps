@@ -1,0 +1,39 @@
+name: SmartRestaurant app CI
+on:
+  push:
+    paths: ['smartrestaurant/**', 'tests/test_smartrestaurant.py', '.github/workflows/smartrestaurant.yml']
+  pull_request:
+    paths: ['smartrestaurant/**', 'tests/test_smartrestaurant.py', '.github/workflows/smartrestaurant.yml']
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Unit tests
+        run: python -m unittest tests.test_smartrestaurant -v
+      - name: Validate app configuration
+        run: |
+          python -m pip install pyyaml
+          python - <<'PY'
+          import yaml
+          c = yaml.safe_load(open('smartrestaurant/config.yaml'))
+          assert c['slug'] == 'smartrestaurant' and c['startup'] == 'once'
+          assert set(c['options']) <= set(c['schema']), set(c['options']) - set(c['schema'])
+          print('config OK', c['version'])
+          PY
+      - name: Build image and check the entrypoint
+        run: |
+          docker build -t smartrestaurant-test smartrestaurant
+          mkdir -p "$RUNNER_TEMP/data"
+          echo '{"database":"o20dev","login":"admin","password":""}' > "$RUNNER_TEMP/data/options.json"
+          set +e
+          docker run --rm -v "$RUNNER_TEMP/data:/data" smartrestaurant-test > out.txt 2>&1
+          code=$?
+          set -e
+          cat out.txt
+          test "$code" = 1
+          grep -F "ERROR: Set database, login and password" out.txt
+          docker run --rm --entrypoint git smartrestaurant-test --version

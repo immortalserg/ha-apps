@@ -10,6 +10,8 @@
 
 - **Odoo 20 Community (experimental)** — отдельная установка Odoo 20, порт 8071, базы `o20_*`, дополнительные модули из `/share/odoo20/addons`. [Инструкция](odoo20/README.md).
 
+- **SmartRestaurant** — настройка SmartRestaurant в Odoo 20 из настроек приложения: модули, языки, LibreTranslate, обновление модулей из git и перезапуск Odoo при изменении кода. Запускается один раз и останавливается. [Инструкция](smartrestaurant/README.md).
+
 - **Odoo 20 Community (DEV)** — тестовая установка Odoo 20, порт 8072, база `o20dev`, модули в разработке из `/share/odoo20_dev/addons`. [Инструкция](odoo20_dev/README.md).
 
 - **FinWorkspace** — приложение для управления финансами; дополнение Home Assistant теперь разрабатывается и публикуется напрямую из этого репозитория. [Инструкция](finworkspace/README.md).

@@ -112,9 +112,13 @@ def git(args, cwd=None, token=""):
 
 
 def sync_modules(o):
-    """Clone or fast-forward the modules repository. Returns the checked-out commit."""
+    """Clone or fast-forward the modules repository.
+
+    Returns True when the folder was freshly cloned: the Odoo app may have started
+    without it and must be restarted to add it to its addons path."""
     path = Path(o["modules_path"])
     repo, branch, token = o["modules_repo"], o["modules_branch"], o["github_token"]
+    cloned = False
     if (path / ".git").is_dir():
         git(["fetch", "--quiet", "origin", branch], cwd=path, token=token)
         current = git(["rev-parse", "--abbrev-ref", "HEAD"], cwd=path)
@@ -128,9 +132,10 @@ def sync_modules(o):
     else:
         path.mkdir(parents=True, exist_ok=True)
         git(["clone", "--quiet", "--branch", branch, repo, str(path)], token=token)
+        cloned = True
     commit = git(["rev-parse", "--short", "HEAD"], cwd=path)
-    log(f"Modules: {repo} @ {branch} ({commit}) in {path}")
-    return commit
+    log(f"Modules: {repo} @ {branch} ({commit}) in {path}" + (" (new clone)" if cloned else ""))
+    return cloned
 
 
 def code_hash(modules_path):
@@ -340,12 +345,11 @@ def run(o, odoo_factory=Odoo):
     previous = state.get(key, {})
     slug = find_app(o["odoo_app"]) if o["odoo_app"] else None
 
-    if o["modules_repo"]:
-        sync_modules(o)
+    cloned = sync_modules(o) if o["modules_repo"] else False
     current = code_hash(o["modules_path"])
     # The first run counts as a change: the running Odoo may hold older code.
     changed = bool(current) and current != previous.get("code_hash")
-    if changed and slug:
+    if (changed or cloned) and slug:
         restart_app(slug)
         time.sleep(10)
 

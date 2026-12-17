@@ -106,13 +106,13 @@ class TestGitSync(unittest.TestCase):
             target = pathlib.Path(tmp) / "share" / "addons"
             o = {"modules_path": str(target), "modules_repo": str(origin),
                  "modules_branch": "develop", "github_token": ""}
-            app.sync_modules(o)
+            self.assertTrue(app.sync_modules(o))
             self.assertTrue((target / "smart_restaurant_base" / "__manifest__.py").exists())
             (origin / "smart_restaurant_base" / "new.py").write_text("z = 1\n")
             subprocess.run(["git", "-C", str(origin), "add", "-A"], check=True)
             subprocess.run(["git", "-C", str(origin), "-c", "user.name=t", "-c", "user.email=t@t",
                             "commit", "-qm", "2"], check=True)
-            app.sync_modules(o)
+            self.assertFalse(app.sync_modules(o))
             self.assertTrue((target / "smart_restaurant_base" / "new.py").exists())
 
     def test_refuses_foreign_folder(self):
@@ -134,7 +134,7 @@ class TestGitSync(unittest.TestCase):
 
 
 class TestRun(unittest.TestCase):
-    def _run(self, tmp, previous_hash=None):
+    def _run(self, tmp, previous_hash=None, cloned=None):
         root = pathlib.Path(tmp) / "addons"
         (root / "smart_restaurant_base").mkdir(parents=True)
         (root / "smart_restaurant_base" / "x.py").write_text("v = 1\n")
@@ -143,6 +143,8 @@ class TestRun(unittest.TestCase):
             state.write_text('{"o20dev": {"code_hash": "%s"}}' % previous_hash)
         o = options(languages=["ru_RU"])
         o["modules_path"] = str(root)
+        if cloned is not None:
+            o["modules_repo"] = "https://example.invalid/repo"
         created = []
 
         def factory(url, db):
@@ -155,6 +157,7 @@ class TestRun(unittest.TestCase):
             patch.object(app, "app_url", return_value="http://abc-odoo20-dev:8069"),
             patch.object(app, "restart_app") as restart,
             patch.object(app.time, "sleep"),
+            patch.object(app, "sync_modules", return_value=bool(cloned)),
         ):
             app.run(o, odoo_factory=factory)
         return created[0], restart, app.code_hash(root)
@@ -177,6 +180,13 @@ class TestRun(unittest.TestCase):
         methods = [c[1] for c in odoo.calls if len(c) > 1]
         self.assertNotIn("button_immediate_upgrade", methods)
         self.assertIn("button_immediate_install", methods)
+
+    def test_fresh_clone_restarts_odoo_even_with_same_code(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _odoo, _restart, current = self._run(tmp)
+        with tempfile.TemporaryDirectory() as tmp:
+            _odoo, restart, _hash = self._run(tmp, previous_hash=current, cloned=True)
+        restart.assert_called_once_with("abc_odoo20_dev")
 
 
 if __name__ == "__main__":

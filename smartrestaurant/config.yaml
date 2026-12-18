@@ -1,7 +1,7 @@
 name: SmartRestaurant
-version: "0.1.3"
+version: "0.1.4"
 slug: smartrestaurant
-description: Sets up SmartRestaurant in Odoo 20 - modules, languages and LibreTranslate - from these settings
+description: Sets up SmartRestaurant in Odoo 20 - modules, languages, LibreTranslate and the photo folder - from these settings
 url: https://github.com/immortalserg/ha-apps/tree/main/smartrestaurant
 arch:
   - amd64
@@ -35,6 +35,9 @@ options:
   modules_path: /share/odoo20_dev/addons
   github_token: ""
   wait_timeout: 300
+  photos_folder: /share/smartrestaurant/photos
+  photos_sync: true
+  photos_auto_sync_minutes: 10
 schema:
   odoo_app: str?
   odoo_url: str?
@@ -53,3 +56,6 @@ schema:
   modules_path: str
   github_token: password?
   wait_timeout: int(30,3600)
+  photos_folder: str?
+  photos_sync: bool
+  photos_auto_sync_minutes: int(0,1440)

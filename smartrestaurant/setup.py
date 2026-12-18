@@ -64,6 +64,11 @@ def load_options(raw):
         "modules_path": str(raw.get("modules_path") or "/share/odoo20_dev/addons").strip(),
         "github_token": str(raw.get("github_token") or ""),
         "wait_timeout": int(raw.get("wait_timeout") or 300),
+        "photos_folder": str(
+            raw.get("photos_folder", "/share/smartrestaurant/photos") or ""
+        ).strip().rstrip("/"),
+        "photos_sync": bool(raw.get("photos_sync", True)),
+        "photos_auto_sync_minutes": int(raw.get("photos_auto_sync_minutes", 10) or 0),
     }
     if not o["database"] or not o["login"] or not o["password"]:
         raise SetupError("Set database, login and password of an Odoo administrator")
@@ -89,6 +94,11 @@ def load_options(raw):
         raise SetupError("modules_path must be a folder inside /share")
     if not 30 <= o["wait_timeout"] <= 3600:
         raise SetupError("wait_timeout must be between 30 and 3600 seconds")
+    photos = Path(o["photos_folder"] or "/share/x")
+    if not str(photos).startswith("/share/") or ".." in photos.parts:
+        raise SetupError("photos_folder must be a folder inside /share")
+    if not 0 <= o["photos_auto_sync_minutes"] <= 1440:
+        raise SetupError("photos_auto_sync_minutes must be between 0 and 1440")
     return o
 
 
@@ -336,6 +346,51 @@ def configure_translation(odoo, o):
         log("Translate existing names: " + (result or {}).get("params", {}).get("message", "done"))
 
 
+PHOTO_SUBFOLDERS = ("dishes", "ingredients", "categories")
+
+
+def prepare_photo_folder(folder):
+    """Create the photo folder and its subfolders in /share (Odoo sees /share read-only)."""
+    try:
+        for name in PHOTO_SUBFOLDERS:
+            os.makedirs(os.path.join(folder, name), exist_ok=True)
+    except OSError as error:
+        log(f"Photo folder {folder} not created: {error}")
+        return False
+    return True
+
+
+def configure_photos(odoo, o):
+    folder = o["photos_folder"]
+    if not folder:
+        return
+    installed = odoo.call(
+        "ir.module.module", "search_count",
+        [["name", "=", "smart_restaurant_catalog"], ["state", "=", "installed"]],
+    )
+    if not installed:
+        return
+    prepare_photo_folder(folder)
+    minutes = o["photos_auto_sync_minutes"]
+    values = {
+        "sr_photo_folder": folder,
+        "sr_photo_auto_sync": minutes > 0,
+        "sr_photo_sync_interval": minutes if minutes > 0 else 10,
+    }
+    settings = odoo.call("res.config.settings", "create", [values])
+    settings_id = settings[0] if isinstance(settings, list) else settings
+    odoo.call("res.config.settings", "execute", [settings_id])
+    every = f"every {minutes} min" if minutes > 0 else "off"
+    log(f"Photo folder: {folder} (subfolders {', '.join(PHOTO_SUBFOLDERS)}), auto sync {every}")
+    if o["photos_sync"]:
+        try:
+            result = odoo.call("res.config.settings", "action_sr_photo_sync", [settings_id])
+        except SetupError as error:
+            log(f"Photo sync skipped: {error}")
+            return
+        log("Photos: " + (result or {}).get("params", {}).get("message", "synced"))
+
+
 def show_menu_screen(odoo):
     installed = odoo.call(
         "ir.module.module", "search_count",
@@ -378,6 +433,7 @@ def run(o, odoo_factory=Odoo):
     if o["modules"]:
         ensure_modules(odoo, o["modules"], upgrade=changed)
     configure_translation(odoo, o)
+    configure_photos(odoo, o)
     show_menu_screen(odoo)
 
     state[key] = {"code_hash": current, "finished": time.strftime("%Y-%m-%d %H:%M:%S")}

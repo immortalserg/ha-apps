@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.4
+
+- Photo folder: creates `/share/smartrestaurant/photos` with `dishes`, `ingredients` and `categories`, sets it in Odoo, saves the pictures at start and turns on the automatic sync (options `photos_folder`, `photos_sync`, `photos_auto_sync_minutes`; 0 turns the automatic sync off).
+
 ## 0.1.3
 
 - `smart_restaurant_menu` (guest menu screen, menu API) is installed by default.

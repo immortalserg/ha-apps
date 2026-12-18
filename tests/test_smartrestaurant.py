@@ -39,7 +39,9 @@ class FakeOdoo:
         if (model, method) == ("ir.module.module", "search_read"):
             return self.modules
         if (model, method) == ("ir.module.module", "search_count"):
-            return int(args[0][0][2] == "smart_restaurant_menu")
+            return int(args[0][0][2] in ("smart_restaurant_menu", "smart_restaurant_catalog"))
+        if (model, method) == ("res.config.settings", "action_sr_photo_sync"):
+            return {"params": {"message": "2 saved, 0 unchanged"}}
         if (model, method) == ("res.config.settings", "read"):
             return [{"sr_menu_board_url": "http://odoo/smartrestaurant/menu-board?token=t"}]
         if (model, method) == ("res.lang", "search_read"):
@@ -145,6 +147,7 @@ class TestRun(unittest.TestCase):
             state.write_text('{"o20dev": {"code_hash": "%s"}}' % previous_hash)
         o = options(languages=["ru_RU"])
         o["modules_path"] = str(root)
+        o["photos_folder"] = str(pathlib.Path(tmp) / "photos")
         if cloned is not None:
             o["modules_repo"] = "https://example.invalid/repo"
         created = []
@@ -190,6 +193,24 @@ class TestRun(unittest.TestCase):
             "Menu screen: http://odoo/smartrestaurant/menu-board?token=t",
             [call.args[0] for call in log.call_args_list],
         )
+
+    def test_photo_folder_created_configured_and_synced(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(app, "log") as log:
+            odoo, _restart, _hash = self._run(tmp)
+            for name in ("dishes", "ingredients", "categories"):
+                self.assertTrue((pathlib.Path(tmp) / "photos" / name).is_dir())
+        methods = [c[1] for c in odoo.calls if len(c) > 1]
+        self.assertIn("action_sr_photo_sync", methods)
+        self.assertIn("Photos: 2 saved, 0 unchanged", [c.args[0] for c in log.call_args_list])
+
+    def test_photo_options(self):
+        o = options()
+        self.assertEqual(o["photos_folder"], "/share/smartrestaurant/photos")
+        self.assertTrue(o["photos_sync"])
+        self.assertEqual(o["photos_auto_sync_minutes"], 10)
+        self.assertEqual(options(photos_folder="")["photos_folder"], "")
+        with self.assertRaises(app.SetupError):
+            options(photos_folder="/etc/photos")
 
     def test_fresh_clone_restarts_odoo_even_with_same_code(self):
         with tempfile.TemporaryDirectory() as tmp:

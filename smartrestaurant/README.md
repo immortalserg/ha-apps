@@ -21,12 +21,12 @@ Odoo itself is not modified by this app. Settings written here replace the Libre
 | `odoo_app` | Odoo app to restart after a code change and to find automatically, e.g. `odoo20_dev` or `odoo20`. Empty: never restart |
 | `odoo_url` | Odoo address if it should not be found automatically, e.g. `http://192.168.1.10:8072` |
 | `database`, `login`, `password` | Odoo database and an administrator account |
-| `modules` | Modules to install. `smart_restaurant_translate` brings Base and KDS; `smart_restaurant_catalog` adds ingredients, recipes, import/export and photos (installs Manufacturing); `smart_restaurant_menu` adds the guest menu screen and menu API |
+| `modules` | Modules to install. `smart_restaurant_translate` brings Base and KDS; `smart_restaurant_catalog` adds ingredients, recipes, import/export and photos (installs Manufacturing); `smart_restaurant_menu` adds the guest menu screen and menu API; `smart_restaurant_pos` adds dish modifiers in the POS (Without … / + …) built from recipes |
 | `languages` | Odoo language codes: `ru_RU`, `fr_FR`, `de_DE`, `en_US` … |
 | `libretranslate_url` | LibreTranslate as seen from Odoo, e.g. `http://192.168.1.10:5000` (not `localhost`) |
 | `libretranslate_api_key` | Only if the LibreTranslate server requires a key |
 | `translate_existing` | Queue translations of names created before |
-| `modules_repo` | Git URL of the modules, e.g. `https://github.com/immortalserg/smart-restaurant-odoo`. Empty: use what is already in `modules_path` |
+| `modules_repo` | Git URL of the modules (default: the public `https://github.com/immortalserg/smart-restaurant-odoo`, no token needed). Empty: use what is already in `modules_path` |
 | `modules_branch` | `20.0` (stable) or `develop` |
 | `modules_path` | Folder in `/share` that the Odoo app reads: `/share/odoo20_dev/addons` (DEV) or `/share/odoo20/addons` |
 | `github_token` | Only for a private repository: a token with read access |

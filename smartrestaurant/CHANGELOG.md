@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.5
+
+- Installs `smart_restaurant_pos` (dish modifiers in the POS) by default.
+- The modules repository is public: `modules_repo` defaults to it and `github_token` is no longer needed.
+
 ## 0.1.4
 
 - Photo folder: creates `/share/smartrestaurant/photos` with `dishes`, `ingredients` and `categories`, sets it in Odoo, saves the pictures at start and turns on the automatic sync (options `photos_folder`, `photos_sync`, `photos_auto_sync_minutes`; 0 turns the automatic sync off).

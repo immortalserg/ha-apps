@@ -39,7 +39,9 @@ class FakeOdoo:
         if (model, method) == ("ir.module.module", "search_read"):
             return self.modules
         if (model, method) == ("ir.module.module", "search_count"):
-            return 0
+            return int(args[0][0][2] == "smart_restaurant_menu")
+        if (model, method) == ("res.config.settings", "read"):
+            return [{"sr_menu_board_url": "http://odoo/smartrestaurant/menu-board?token=t"}]
         if (model, method) == ("res.lang", "search_read"):
             return [{"id": 9, "code": "ru_RU", "active": False}]
         if method == "create":
@@ -180,6 +182,14 @@ class TestRun(unittest.TestCase):
         methods = [c[1] for c in odoo.calls if len(c) > 1]
         self.assertNotIn("button_immediate_upgrade", methods)
         self.assertIn("button_immediate_install", methods)
+
+    def test_menu_screen_address_is_logged(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(app, "log") as log:
+            self._run(tmp)
+        self.assertIn(
+            "Menu screen: http://odoo/smartrestaurant/menu-board?token=t",
+            [call.args[0] for call in log.call_args_list],
+        )
 
     def test_fresh_clone_restarts_odoo_even_with_same_code(self):
         with tempfile.TemporaryDirectory() as tmp:

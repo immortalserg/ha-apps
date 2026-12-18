@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.3
+
+- `smart_restaurant_menu` (guest menu screen, menu API) is installed by default.
+- The log shows the menu screen address after setup.
+
 ## 0.1.2
 
 - `smart_restaurant_catalog` (ingredients, recipes, import/export, photos) is installed by default.

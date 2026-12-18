@@ -336,6 +336,20 @@ def configure_translation(odoo, o):
         log("Translate existing names: " + (result or {}).get("params", {}).get("message", "done"))
 
 
+def show_menu_screen(odoo):
+    installed = odoo.call(
+        "ir.module.module", "search_count",
+        [["name", "=", "smart_restaurant_menu"], ["state", "=", "installed"]],
+    )
+    if not installed:
+        return
+    settings = odoo.call("res.config.settings", "create", [{}])
+    settings_id = settings[0] if isinstance(settings, list) else settings
+    rows = odoo.call("res.config.settings", "read", [settings_id], ["sr_menu_board_url"])
+    if rows and rows[0].get("sr_menu_board_url"):
+        log("Menu screen: " + rows[0]["sr_menu_board_url"])
+
+
 # -- main ---------------------------------------------------------------------------------
 
 
@@ -364,6 +378,7 @@ def run(o, odoo_factory=Odoo):
     if o["modules"]:
         ensure_modules(odoo, o["modules"], upgrade=changed)
     configure_translation(odoo, o)
+    show_menu_screen(odoo)
 
     state[key] = {"code_hash": current, "finished": time.strftime("%Y-%m-%d %H:%M:%S")}
     write_state(state)

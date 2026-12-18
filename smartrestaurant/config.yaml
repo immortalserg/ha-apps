@@ -1,5 +1,5 @@
 name: SmartRestaurant
-version: "0.1.2"
+version: "0.1.3"
 slug: smartrestaurant
 description: Sets up SmartRestaurant in Odoo 20 - modules, languages and LibreTranslate - from these settings
 url: https://github.com/immortalserg/ha-apps/tree/main/smartrestaurant
@@ -23,6 +23,7 @@ options:
   modules:
     - smart_restaurant_translate
     - smart_restaurant_catalog
+    - smart_restaurant_menu
   languages:
     - ru_RU
     - fr_FR

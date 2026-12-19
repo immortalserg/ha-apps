@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.6
+
+- Installs `smart_restaurant_kds` (kitchen screen and kitchen tickets) by default.
+
 ## 0.1.5
 
 - Installs `smart_restaurant_pos` (dish modifiers in the POS) by default.

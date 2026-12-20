@@ -227,15 +227,27 @@ class Odoo:
 
     def wait(self, timeout):
         deadline = time.monotonic() + timeout
+        server_error = False
         while True:
             try:
-                with self.opener.open(self.url + "/web/login", timeout=10) as response:
+                with self.opener.open(
+                    f"{self.url}/web/login?db={self.database}", timeout=10
+                ) as response:
                     if response.status == 200:
                         return
+            except urllib.error.HTTPError as error:
+                if error.code >= 500 and not server_error:
+                    server_error = True
+                    log(
+                        f"Odoo answers with error {error.code}: the database may need a module "
+                        "upgrade that the web interface cannot start. See the log of the "
+                        "Odoo app."
+                    )
             except (urllib.error.URLError, OSError):
                 pass
             if time.monotonic() > deadline:
-                raise SetupError(f"Odoo at {self.url} did not answer within {timeout}s")
+                detail = " (it answers with a server error)" if server_error else ""
+                raise SetupError(f"Odoo at {self.url} did not answer within {timeout}s{detail}")
             time.sleep(5)
 
     def rpc(self, path, params, timeout=900):

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.7
+
+- When Odoo answers with a server error while starting (for example a database that needs a module upgrade), the log says so instead of waiting silently.
+
 ## 0.1.6
 
 - Installs `smart_restaurant_kds` (kitchen screen and kitchen tickets) by default.

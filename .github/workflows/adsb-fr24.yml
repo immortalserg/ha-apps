@@ -31,10 +31,11 @@ jobs:
             if curl -fsS http://127.0.0.1:8080/data/aircraft.json >/dev/null; then break; fi
             sleep 2
           done
+          # tar1090 при старте обновляется и на миг подменяет папку карты
+          sleep 15
           curl -fsS http://127.0.0.1:8080/ | grep -qi tar1090
           curl -fsS http://127.0.0.1:8080/graphs1090/ >/dev/null
           curl -fsS http://127.0.0.1:8080/data/receiver.json
-          sleep 10
           docker exec adsb test -d /data/globe_history
           docker exec adsb test -d /data/collectd
           for s in readsb nginx ha-mqtt; do

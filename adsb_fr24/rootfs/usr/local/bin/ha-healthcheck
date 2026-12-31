@@ -1,0 +1,4 @@
+#!/bin/bash
+# fr24feed пишет журнал в файл без ротации
+[[ ! -f /var/log/fr24feed.log ]] || truncate -s 0 /var/log/fr24feed.log
+exec /healthcheck.sh

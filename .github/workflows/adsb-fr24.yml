@@ -1,0 +1,46 @@
+name: ADS-B + Flightradar24 CI
+on:
+  push:
+    paths: ['adsb_fr24/**', '.github/workflows/adsb-fr24.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  start:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t adsb-fr24 adsb_fr24
+      - name: fr24feed runs
+        run: docker run --rm --entrypoint /usr/local/bin/fr24feed adsb-fr24 --version
+      - name: Python and paho-mqtt load
+        run: docker run --rm --entrypoint python3 adsb-fr24 -c "import runpy; runpy.run_path('/usr/local/bin/ha-mqtt.py')"
+      - name: Cleanup script follows the /data link
+        run: docker run --rm --entrypoint grep adsb-fr24 -F 'find /var/globe_history/ -maxdepth' /etc/s6-overlay/scripts/cleanup_globe_history
+      - name: Start without a receiver
+        run: |
+          mkdir -p "$RUNNER_TEMP/data"
+          echo '{"receiver":"network","network_host":"127.0.0.2","network_port":39999,"gain":"auto","latitude":49.6,"longitude":6.1,"altitude_m":300,"bias_tee":false,"fr24_key":"","mqtt_sensors":true,"history_days":14,"save_tracks":false,"extra_env":[]}' > "$RUNNER_TEMP/data/options.json"
+          docker run -d --name adsb --tmpfs /tmp -v "$RUNNER_TEMP/data:/data" -e TZ=Europe/Luxembourg -p 127.0.0.1:8080:80 adsb-fr24
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:8080/data/aircraft.json >/dev/null; then break; fi
+            sleep 2
+          done
+          # tar1090 при старте обновляется и на миг подменяет папку карты
+          sleep 15
+          curl -fsS http://127.0.0.1:8080/ | grep -qi tar1090
+          curl -fsS http://127.0.0.1:8080/graphs1090/ >/dev/null
+          curl -fsS http://127.0.0.1:8080/data/receiver.json
+          docker exec adsb test -d /data/globe_history
+          docker exec adsb test -d /data/collectd
+          for s in readsb nginx ha-mqtt; do
+            docker exec adsb /command/s6-svstat -o up /run/service/$s | grep -Fx true
+          done
+          docker exec adsb /usr/local/bin/ha-healthcheck
+      - if: always()
+        run: docker logs adsb || true

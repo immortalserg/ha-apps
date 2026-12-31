@@ -1,0 +1,108 @@
+#!/bin/bash
+# Переводит настройки Home Assistant в переменные ultrafeeder и запускает s6 (/init).
+set -euo pipefail
+
+DATA="${DATA_DIR:-/data}"
+RUN="${RUN_DIR:-/run}"
+VAR="${VAR_DIR:-/var}"
+SHM="${VOLATILE_DIR:-/tmp/adsb}"
+INIT="${INIT_BIN:-/init}"
+API="${SUPERVISOR_URL:-http://supervisor}"
+OPTIONS="$DATA/options.json"
+LOCATION="$DATA/location.json"
+
+log() { echo "[ha-entrypoint] $*"; }
+die() { log "ОШИБКА: $*"; exit 1; }
+# // нельзя: он превратил бы false в пустую строку
+opt() { jq -r --arg k "$1" '.[$k] | if . == null then "" else tostring end' "$OPTIONS"; }
+
+[[ -f "$OPTIONS" ]] || die "нет $OPTIONS, контейнер запущен не из Home Assistant?"
+
+# --- Координаты: из настроек, иначе из Home Assistant, иначе последние известные
+lat="$(opt latitude)" lon="$(opt longitude)" alt="$(opt altitude_m)"
+if [[ -z "$lat" || -z "$lon" || -z "$alt" ]]; then
+    for _ in 1 2 3 4 5 6; do
+        if curl -fsS -m 10 -H "Authorization: Bearer ${SUPERVISOR_TOKEN:-}" \
+            "$API/core/api/config" 2>/dev/null \
+            | jq -e '{latitude, longitude, elevation} | select(.latitude != null and .longitude != null)' \
+                >"$LOCATION.new"; then
+            mv "$LOCATION.new" "$LOCATION"
+            break
+        fi
+        rm -f "$LOCATION.new"
+        log "Home Assistant пока не отдал координаты, жду"
+        sleep "${RETRY_DELAY:-10}"
+    done
+    if [[ -f "$LOCATION" ]]; then
+        # Широта и долгота берутся только парой, чтобы не смешать две точки
+        if [[ -z "$lat" || -z "$lon" ]]; then
+            lat="$(jq -r .latitude "$LOCATION")"
+            lon="$(jq -r .longitude "$LOCATION")"
+        fi
+        [[ -n "$alt" ]] || alt="$(jq -r '.elevation // 0' "$LOCATION")"
+    fi
+fi
+[[ -n "$lat" && -n "$lon" ]] || die "координаты неизвестны, задайте latitude и longitude в настройках"
+export LAT="$lat" LONG="$lon" ALT="${alt:-0}m"
+export READSB_RX_LOCATION_ACCURACY=2
+
+# --- Приёмник
+receiver="$(opt receiver)"
+case "$receiver" in
+    rtlsdr)
+        export READSB_DEVICE_TYPE=rtlsdr
+        export READSB_GAIN; READSB_GAIN="$(opt gain)"
+        serial="$(opt rtlsdr_serial)"
+        [[ -z "$serial" ]] || export READSB_RTLSDR_DEVICE="$serial"
+        ppm="$(opt ppm)"
+        [[ -z "$ppm" ]] || export READSB_RTLSDR_PPM="$ppm"
+        [[ "$(opt bias_tee)" != true ]] || export READSB_ENABLE_BIASTEE=true
+        ;;
+    modesbeast | gnshulc)
+        port="$(opt serial_port)"
+        [[ -n "$port" ]] || die "для $receiver укажите serial_port"
+        export READSB_DEVICE_TYPE="$receiver" READSB_BEAST_SERIAL="$port"
+        ;;
+    network)
+        host="$(opt network_host)"
+        [[ -n "$host" ]] || die "для receiver: network укажите network_host"
+        port="$(opt network_port)"
+        export BEASTHOST="$host" BEASTPORT="${port:-30005}"
+        ;;
+    *) die "неизвестный приёмник: $receiver" ;;
+esac
+
+# --- Карта, графики и история
+export READSB_STATS_RANGE=true
+export TAR1090_ENABLE_AC_DB=true
+export GRAPHS1090_DARKMODE=true
+export GRAPHS1090_RANGE_UNITS=metric
+export GRAPHS1090_REDUCE_IO=true
+export MAX_GLOBE_HISTORY; MAX_GLOBE_HISTORY="$(opt history_days)"
+[[ "$(opt save_tracks)" != true ]] || export READSB_ENABLE_TRACES=true
+uf="$(opt ultrafeeder_config)"
+[[ -z "$uf" ]] || export ULTRAFEEDER_CONFIG="$uf"
+
+# --- Отправка в FR24 и MQTT
+export FR24KEY; FR24KEY="$(opt fr24_key)"
+export HA_MQTT_SENSORS; HA_MQTT_SENSORS="$(opt mqtt_sensors)"
+
+# --- Дополнительные переменные, задаются последними и потому главнее
+while IFS= read -r -d '' name && IFS= read -r -d '' value; do
+    export "$name=$value"
+done < <(jq -j '(.extra_env // [])[] | .name + "\u0000" + .value + "\u0000"' "$OPTIONS")
+
+# --- Постоянные данные в /data, часто меняющиеся в памяти
+link() { # цель ссылка
+    mkdir -p "$1" "$(dirname "$2")"
+    if [[ -d "$2" && ! -L "$2" ]]; then rm -rf "$2"; fi
+    ln -sfn "$1" "$2"
+}
+link "$DATA/globe_history" "$VAR/globe_history"
+link "$DATA/collectd" "$VAR/lib/collectd"
+for d in readsb tar1090 graphs1090 collectd; do
+    link "$SHM/$d" "$RUN/$d"
+done
+
+log "приёмник: $receiver, точка: $LAT, $LONG, $ALT, FR24: $([[ -n "$FR24KEY" ]] && echo включён || echo 'выключен, нет ключа')"
+exec "$INIT" "$@"

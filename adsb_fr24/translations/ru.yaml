@@ -1,0 +1,54 @@
+configuration:
+  receiver:
+    name: Приёмник
+    description: rtlsdr для USB-донгла, network для данных по сети
+  rtlsdr_serial:
+    name: Серийный номер RTL-SDR
+    description: Нужен, если донглов несколько
+  gain:
+    name: Усиление
+    description: auto, autogain или число в дБ
+  ppm:
+    name: Поправка частоты, ppm
+  bias_tee:
+    name: Питание по кабелю (bias tee)
+    description: Только если антенна или усилитель на это рассчитаны
+  serial_port:
+    name: Последовательный порт
+    description: Для modesbeast и gnshulc
+  network_host:
+    name: Адрес источника BEAST
+    description: Для режима network
+  network_port:
+    name: Порт источника BEAST
+    description: По умолчанию 30005
+  latitude:
+    name: Широта антенны
+    description: 'Пусто: из Home Assistant'
+  longitude:
+    name: Долгота антенны
+    description: 'Пусто: из Home Assistant'
+  altitude_m:
+    name: Высота антенны, м
+    description: 'Над уровнем моря. Пусто: из Home Assistant'
+  fr24_key:
+    name: Ключ Flightradar24
+    description: Без ключа отправка выключена
+  mqtt_sensors:
+    name: Датчики MQTT
+  history_days:
+    name: Хранить историю, дней
+  save_tracks:
+    name: Сохранять подробные треки
+    description: Много записи на диск
+  ultrafeeder_config:
+    name: Другие агрегаторы
+    description: Строка ULTRAFEEDER_CONFIG
+  extra_env:
+    name: Дополнительные переменные
+    description: Переменные ultrafeeder, главнее остальных настроек
+network:
+  80/tcp: Карта и графики
+  8754/tcp: Состояние fr24feed
+  30003/tcp: BaseStation (SBS)
+  30005/tcp: BEAST

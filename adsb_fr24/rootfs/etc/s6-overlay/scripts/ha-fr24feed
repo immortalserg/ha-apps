@@ -1,0 +1,30 @@
+#!/command/with-contenv bash
+# shellcheck shell=bash disable=SC1091,SC2154
+source /scripts/common
+
+if [[ -z "$FR24KEY" ]]; then
+    "${s6wrap[@]}" echo "Ключ fr24_key не задан, отправка в Flightradar24 выключена"
+    stop_service
+fi
+
+umask 077
+{
+    echo "receiver=beast-tcp"
+    echo "fr24key=$FR24KEY"
+    echo "host=127.0.0.1:30005"
+    echo "bs=no"
+    echo "raw=no"
+    echo "logmode=1"
+    echo "logpath=/var/log"
+    echo "mlat=no"
+    echo "mlat-without-gps=no"
+} >/etc/fr24feed.ini
+mkdir -p /run/fr24feed
+touch /dev/shm/decoder.txt
+
+# fr24feed опрашивает все доступные дескрипторы, большой лимит грузит процессор
+ulimit -n 256
+# fr24feed требует часовой пояс GMT
+export TZ=GMT
+exec "${s6wrap[@]}" /usr/local/bin/fr24feed \
+    > >(grep --line-buffered -v -F -e "[mlat]" -e "[feed][i]sent" -e "[feed][n]syncing" -e "[feed][n]ping 1" -e "[feed][i]filtering")

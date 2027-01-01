@@ -3,6 +3,7 @@ const $=id=>document.getElementById(id);
 let state={jobs:[],remotes:[],roots:[],active:null,setup:null}, logId=null, browseField=null, browsePath='', refreshing=false;
 let setupKey='', editingRemote=null, providers=[], setupSubmitting=false, oauthWatch=null, checkingRemote=null;
 let batchRoot='', batchSources=[], pendingRoot='', pendingSources=[], batchSaving=false, browseRequest=0;
+let pendingJob=null, actionSubject=null, actionRenderKey='';
 const REDIRECT_ORIGIN_KEY='rclone-sync.google-oauth-origin';
 function redirectPreference(){try{return localStorage.getItem(REDIRECT_ORIGIN_KEY)||''}catch{return ''}}
 function rememberRedirect(uri){try{localStorage.setItem(REDIRECT_ORIGIN_KEY,new URL(uri).origin)}catch{}}
@@ -27,6 +28,53 @@ async function safe(fn){try{await fn()}catch(e){notice(e.message,true)}}
 async function api(path,data){const options=data===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json','X-Rclone-Sync':'1'},body:JSON.stringify(data)};const r=await fetch('./api/'+path,options);const value=await r.json();if(!r.ok)throw Error(value.error||'Ошибка запроса');return value}
 async function post(path,data,msg){await api(path,data);if(msg)notice(msg);await refresh()}
 function date(v){if(!v)return '—';return new Date(typeof v==='number'?v*1000:v).toLocaleString()}
+function busyJobs(){return !!state.active||setupBusy()||pendingJob!==null}
+function moreButton(kind,id){
+ const b=btn('⋯',()=>openActions(kind,id),'secondary more-action');
+ b.setAttribute('aria-label','Дополнительные действия');b.title='Дополнительные действия';return b
+}
+async function toggleSchedule(j){
+ if(!j.enabled&&!confirm('Включить автоматическую синхронизацию каждые '+j.interval+' мин? Изменения и удаления будут выполняться без ручного подтверждения.'))return;
+ await post('schedule',{id:j.id,enabled:!j.enabled},j.enabled?'Автоматическая синхронизация выключена.':'Автоматическая синхронизация включена.');
+}
+function primaryJob(j){
+ const busy=busyJobs();
+ if(state.active===j.id)return btn('Остановить',()=>post('stop',{},'Остановка…'),'danger');
+ if(pendingJob===j.id)return btn('Подготовка…',()=>{},'secondary',true);
+ if(j.enabled)return btn('Выключить синхронизацию',()=>toggleSchedule(j),'secondary');
+ if(!j.previewed)return btn('Проверить',()=>run(j,'preview'),'primary',busy);
+ if(j.mode==='bisync'&&!j.initialized)return btn('Первый запуск',()=>run(j,'initialize'),'primary',busy);
+ return btn('Включить синхронизацию',()=>toggleSchedule(j),'primary',busy)
+}
+function openActions(kind,id){
+ actionSubject={kind,id};actionRenderKey='';renderActions();$('actions-dialog').showModal()
+}
+function renderActions(){
+ if(!actionSubject)return;
+ const {kind,id}=actionSubject;
+ const item=kind==='job'?state.jobs.find(j=>j.id===id):state.remotes.find(r=>r.name===id);
+ if(!item){if($('actions-dialog').open)$('actions-dialog').close();return}
+ const busy=busyJobs(),key=JSON.stringify([kind,id,item,busy,checkingRemote]);
+ if(key===actionRenderKey)return;actionRenderKey=key;
+ $('actions-title').textContent=item.name+' — действия';
+ const list=$('actions-list');list.replaceChildren();
+ function add(label,fn,cls='secondary',disabled=false){
+  list.append(btn(label,async()=>{$('actions-dialog').close();await fn()},cls,disabled));
+ }
+ if(kind==='job'){
+  const j=item;
+  add('Синхронизировать сейчас',()=>run(j,'run'),'secondary',busy||!j.previewed||(j.mode==='bisync'&&!j.initialized));
+  add('Пробный запуск (Dry Run)',()=>run(j,'preview'),'secondary',busy);
+  // Primary action walks the user through the safe first-run flow.
+  if(j.mode==='bisync'&&!j.initialized&&j.previewed)add('Первый запуск',()=>run(j,'initialize'),'secondary',busy);
+  add('Изменить настройки',()=>openJob(j),'secondary',busy);
+  add('Удалить задание',async()=>{if(confirm('Удалить только задание? Файлы не удаляются.'))await post('delete_job',{id:j.id},'Задание удалено.')},'danger',busy);
+ }else{
+  add('Проверить доступ',()=>checkRemote(item),'secondary',busy||checkingRemote!==null);
+  add('Настроить хранилище',()=>openSetup(item),'secondary',busy);
+  add('Удалить хранилище',async()=>{if(confirm('Удалить настройки хранилища '+item.name+'? Файлы в облаке не удаляются.'))await post('remove_remote',{name:item.name},'Хранилище удалено.')},'danger',busy);
+ }
+}
 function render(){
  $('remote-count').textContent=state.remotes.length;
  $('job-count').textContent=state.jobs.length;
@@ -34,34 +82,54 @@ function render(){
  $('activity').textContent=state.active?'● Выполняется':setupBusy()?'● Подключение хранилища':'● Готов';
  const r=$('remotes');r.replaceChildren();
  if(!state.remotes.length)r.append(el('div','empty','Нет подключённых хранилищ.'));
- for(const remote of state.remotes){const row=el('div','entry'),top=el('div','top'),text=el('div');text.append(el('div','entry-title',remote.name),el('div','remote-type',remote.type));const actions=el('div','actions');actions.append(btn(checkingRemote===remote.name?'Проверяем…':'Проверить',()=>checkRemote(remote),'secondary',!!state.active||setupBusy()||checkingRemote!==null),btn('Обзор',()=>browse(null,remote.name+':'),'secondary',!!state.active||setupBusy()),btn('Синхронизировать',()=>openBatch(remote.name+':',true),'secondary',!!state.active||setupBusy()),btn('Настроить',()=>openSetup(remote),'secondary',!!state.active||setupBusy()),btn('Удалить',async()=>{if(confirm('Удалить настройки хранилища '+remote.name+'? Файлы в облаке не удаляются.'))await post('remove_remote',{name:remote.name},'Хранилище удалено.')},'danger',!!state.active||setupBusy()));top.append(text,actions);row.append(top);r.append(row)}
+ for(const remote of state.remotes){
+  const row=el('div','entry'),top=el('div','top'),text=el('div'),actions=el('div','actions');
+  text.append(el('div','entry-title',remote.name),el('div','remote-type',remote.type));
+  actions.append(btn('Синхронизировать',()=>openBatch(remote.name+':',true),'primary',busyJobs()),
+   btn('Обзор',()=>browse(null,remote.name+':'),'secondary',busyJobs()),moreButton('remote',remote.name));
+  top.append(text,actions);row.append(top);r.append(row)
+ }
  const jobs=$('jobs');jobs.replaceChildren();
- if(!state.jobs.length)jobs.append(el('div','empty','Создайте задание и проверьте его в режиме Dry Run.'));
+ if(!state.jobs.length)jobs.append(el('div','empty','Создайте и проверьте задание.'));
  for(const j of state.jobs){
   const row=el('article','entry'),top=el('div','top'),text=el('div');text.append(el('div','entry-title',j.name),el('div','entry-meta',modes[j.mode]+' · каждые '+j.interval+' мин'+(j.enabled?' · расписание включено':' · расписание выключено')));top.append(text,el('div','pill'+(['error','cancelled','interrupted'].includes(j.status)?' error':''),statuses[j.status]||j.status));row.append(top);
   const paths=el('div','paths');paths.append(el('span','',j.source),el('span','',(j.mode==='bisync'?'↔':'→')+' '+j.target));row.append(paths);
   row.append(el('div','entry-meta','Последний запуск: '+date(j.last_run)+(j.enabled?' · следующий: '+date(j.next_run):'')+(j.mode==='bisync'?(j.initialized?' · Bisync готов':' · Требуется инициализация'):'')));
-  const a=el('div','job-actions'),busy=!!state.active||setupBusy();
-  a.append(btn('Dry Run',()=>run(j,'preview'),'secondary',busy),btn('Запустить',()=>run(j,'run'),'primary',busy||!j.previewed||(j.mode==='bisync'&&!j.initialized)));
-  if(j.mode==='bisync'&&!j.initialized)a.append(btn('Подготовить маркеры',async()=>{if(confirm('Создать пустой защитный файл RCLONE_TEST в обоих каталогах, если его ещё нет?'))await post('markers',{id:j.id},'Маркеры готовы. Выполните Dry Run.')},'secondary',busy),btn('Инициализация',()=>run(j,'initialize'),'secondary',busy||!j.previewed));
-  if(state.active===j.id)a.append(btn('Остановить',()=>post('stop',{},'Остановка…'),'danger'));
-  a.append(btn(j.enabled?'Выключить расписание':'Включить расписание',async()=>{if(j.enabled||confirm('Включить автоматические запуски? Изменения и удаления будут выполняться без ручного подтверждения.'))await post('schedule',{id:j.id,enabled:!j.enabled})},'secondary',!j.enabled&&(busy||!j.previewed||(j.mode==='bisync'&&!j.initialized))),btn('Журнал',()=>openLog(j)),btn('Изменить',()=>openJob(j),'secondary',busy),btn('Удалить',async()=>{if(confirm('Удалить только задание? Файлы не удаляются.'))await post('delete_job',{id:j.id},'Задание удалено.')},'danger',busy));
+  const a=el('div','job-actions');
+  a.append(primaryJob(j),btn('Журнал',()=>openLog(j)),moreButton('job',j.id));
   row.append(a);jobs.append(row)
  }
- $('job-new').disabled=!!state.active||setupBusy();$('batch-new').disabled=!!state.active||setupBusy()||batchSaving;$('drive-open').disabled=!!state.active;$('drive-open').textContent=setupBusy()?'Продолжить подключение':'+ Хранилище';$('import-open').disabled=!!state.active||setupBusy();$('local-open').disabled=!!state.active||setupBusy();
+ $('job-new').disabled=busyJobs();$('batch-new').disabled=busyJobs()||batchSaving;$('drive-open').disabled=!!state.active||pendingJob!==null;$('drive-open').textContent=setupBusy()?'Продолжить подключение':'+ Хранилище';$('import-open').disabled=busyJobs();$('local-open').disabled=busyJobs();if($('actions-dialog').open)renderActions();
  if($('drive-dialog').open&&state.setup&&$('drive-form').hidden&&!setupSubmitting)renderSetup(state.setup);
 }
 async function refresh(){if(refreshing)return;refreshing=true;try{state=await api('state');render();if(logId){if(!state.jobs.some(j=>j.id===logId)){logId=null;$('log-panel').hidden=true}else await updateLog()}}finally{refreshing=false}}
 async function run(j,kind){
+ if(pendingJob!==null)return;
  if(kind==='initialize'&&!confirm('Первичная Bisync объединит каталоги. При одинаковых именах rclone предпочитает более новую версию. Проверьте Dry Run и резервные копии. Продолжить?'))return;
  if(kind==='run'&&j.mode!=='copy'&&!confirm('Синхронизация может изменять и удалять файлы. Запустить?'))return;
- await post('start',{id:j.id,kind},kind==='preview'?'Пробный запуск начат.':'Задание запущено.');await openLog(j)
+ const prepare=kind==='preview'&&j.mode==='bisync'&&!j.initialized;
+ if(prepare&&!confirm('Для проверки Bisync будут созданы пустые защитные файлы RCLONE_TEST в обеих папках, если их ещё нет. Пользовательские файлы не будут изменены. Продолжить?'))return;
+ pendingJob=j.id;render();
+ try{
+  if(prepare){notice('Проверяем доступ и подготавливаем маркеры…');await api('markers',{id:j.id})}
+  await post('start',{id:j.id,kind},kind==='preview'?'Пробный запуск начат.':'Задание запущено.');
+  await openLog(j)
+ }finally{pendingJob=null;render()}
 }
 async function openLog(j){logId=j.id;$('log-title').textContent='Журнал: '+j.name;$('log-panel').hidden=false;await updateLog();$('log-panel').scrollIntoView({behavior:'smooth'})}
 async function updateLog(){const data=await api('log?id='+encodeURIComponent(logId));const p=$('log-content');if(p.textContent!==data.text){p.textContent=data.text||'Журнал пока пуст.';p.scrollTop=p.scrollHeight}}
-function openJob(j){const f=$('job-form');f.reset();$('job-title').textContent=j?'Изменить задание':'Новое задание';if(j)for(const k of ['id','name','mode','source','target','interval','max_delete'])f.elements[k].value=j[k];modeHint();$('job-dialog').showModal()}
-function modeDescription(v){return v==='copy'?'Копирует новые и изменённые файлы. Лишние файлы назначения сохраняются.':v==='sync'?'Назначение становится зеркалом источника: лишние файлы могут удаляться. Пустой источник блокируется.':'Изменения распространяются в обе стороны. Перед первым запуском используйте кнопку «Подготовить маркеры» для создания RCLONE_TEST в обоих каталогах. После ошибки расписание выключается.'}
-function modeHint(){$('mode-hint').textContent=modeDescription($('job-form').elements.mode.value)}
+function openJob(j){const f=$('job-form');f.reset();$('job-title').textContent=j?'Изменить задание':'Новое задание';if(j)for(const k of ['id','name','mode','source','target','interval','max_delete'])f.elements[k].value=j[k];$('job-limits').open=false;modeHint();$('job-dialog').showModal()}
+function modeDescription(v){return v==='copy'?'Копирует новые и изменённые файлы. Лишние файлы назначения сохраняются.':v==='sync'?'Назначение становится зеркалом источника: лишние файлы могут удаляться. Пустой источник блокируется.':'Изменения распространяются в обе стороны. Перед первым запуском кнопка «Проверить» подготовит защитные маркеры RCLONE_TEST и выполнит Dry Run. После ошибки расписание выключается.'}
+function limitHint(prefix){
+ const form=$(prefix+'-form'),mode=form.elements.mode.value,input=form.elements.max_delete;
+ const copy=mode==='copy';$(prefix+'-limits').hidden=copy;input.disabled=copy;
+ if(copy)return;
+ const percent=mode==='bisync';
+ $(prefix+'-limit-summary').textContent='Защита от массового удаления · '+input.value+(percent?'%':' файлов');
+ $(prefix+'-limit-label').textContent=percent?'Лимит удалений (%)':'Лимит удалений (файлов за запуск)';
+ $(prefix+'-limit-help').textContent=percent?'Если с одной стороны исчезнет больше указанного процента файлов, Bisync остановится, чтобы массовое удаление не распространилось. Не защищает от перезаписи при первом запуске.':'Если удалений больше лимита, Sync остановится. Часть файлов может быть удалена до остановки.';
+}
+function modeHint(){$('mode-hint').textContent=modeDescription($('job-form').elements.mode.value);limitHint('job')}
 async function checkRemote(remote){
  if(checkingRemote!==null)return;
  checkingRemote=remote.name;render();notice('Проверяем доступ к '+remote.name+'…');
@@ -89,11 +157,11 @@ function renderBatch(){
  $('batch-clear').disabled=!batchSources.length||batchSaving;
  $('batch-submit').disabled=!batchSources.length||!target||batchSaving;
  $('batch-submit').textContent=batchSaving?'Создаём…':'Создать задания ('+batchSources.length+')';
- $('batch-mode-hint').textContent=modeDescription(f.elements.mode.value);
+ $('batch-mode-hint').textContent=modeDescription(f.elements.mode.value);limitHint('batch');
 }
 async function openBatch(root='',choose=false){
  if(batchSaving)return;
- const f=$('batch-form');f.reset();batchRoot=root||(state.remotes[0]?state.remotes[0].name+':':roots()[0])||'';
+ const f=$('batch-form');f.reset();$('batch-limits').open=false;batchRoot=root||(state.remotes[0]?state.remotes[0].name+':':roots()[0])||'';
  batchSources=[];$('batch-error').hidden=true;renderBatch();$('batch-dialog').showModal();
  if(choose)await browse('batch_sources',batchRoot);
 }
@@ -166,13 +234,15 @@ $('batch-form').onsubmit=e=>{
  safe(async()=>{
   try{
    const result=await api('jobs/batch',data);
-   $('batch-dialog').close();notice('Создано заданий: '+result.jobs.length+'. Выполните Dry Run каждого задания.');await refresh();
+   $('batch-dialog').close();notice('Создано заданий: '+result.jobs.length+'. Нажмите «Проверить» у каждого задания.');await refresh();
   }catch(err){
    const n=$('batch-error');n.hidden=false;diagnostic(n,err.message+' Если создание каталогов началось, пустые каталоги могли сохраниться.');
   }finally{batchSaving=false;for(const control of f.querySelectorAll('input,select,button'))control.disabled=false;renderBatch()}
  });
 };
 $('job-form').elements.mode.onchange=modeHint;
+$('job-form').elements.max_delete.oninput=()=>limitHint('job');
+$('batch-form').elements.max_delete.oninput=()=>limitHint('batch');
 $('log-close').onclick=()=>{logId=null;$('log-panel').hidden=true};
 document.querySelectorAll('.close').forEach(b=>b.onclick=()=>{const dialog=b.closest('dialog');if(dialog.id!=='batch-dialog'||!batchSaving)dialog.close()});
 document.querySelectorAll('.browse').forEach(b=>b.onclick=()=>safe(()=>browse(b.dataset.field,$('job-form').elements[b.dataset.field].value)));

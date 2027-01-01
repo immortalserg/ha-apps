@@ -1,3 +1,9 @@
+# 0.3.2
+
+- Simplify job cards to a state-dependent primary action, journal, and additional actions menu; simplify storage actions.
+- Prepare Bisync access markers after explicit confirmation as part of the preview action; retain a separate confirmed first run and schedule activation.
+- Move the deletion limit into an expandable safety section with clear mode-dependent units and help, hidden for Copy.
+
 # 0.3.1
 
 - Strip ANSI terminal colors and control sequences from the web journal, including previously saved logs, without altering the underlying log files.

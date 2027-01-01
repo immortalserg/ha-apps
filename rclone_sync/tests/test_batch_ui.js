@@ -66,3 +66,49 @@ test('batch UI selects nested folders, chooses destination and submits disabled 
  assert.equal(submitted.source_root,'google:');assert.equal(submitted.target,'/share/GoogleDrive');
  assert.equal(submitted.mode,'copy');assert.equal(get('batch-dialog').open,false);
 });
+
+test('job cards expose one state-dependent action, journal and additional actions',async()=>{
+ const nodes=new Map(), get=id=>{if(!nodes.has(id))nodes.set(id,new Element('div',id));return nodes.get(id)};
+ const j={id:'j',name:'Test',mode:'bisync',interval:60,status:'new',source:'google:A',target:'/share/A',enabled:false,previewed:false,initialized:false};
+ const fixture={jobs:[j],remotes:[{name:'google',type:'drive'}],roots:['/share'],active:null,setup:null};
+ const requests=[];
+ const context=vm.createContext({
+  FolderPaths,document:{getElementById:get,createElement:t=>new Element(t),querySelectorAll:()=>[]},
+  fetch:async(url,opts)=>{if(url==='./api/state')return {ok:true,json:async()=>fixture};requests.push([url,opts]);return {ok:true,json:async()=>({ok:true})}},
+  setInterval:()=>0,clearInterval:()=>{},confirm:()=>true,alert:m=>{throw Error(m)}
+ });
+ vm.runInContext(fs.readFileSync(require.resolve('../web/app.js'),'utf8'),context);
+ await new Promise(resolve=>setImmediate(resolve));
+ const labels=()=>get('jobs').children[0].children.at(-1).children.map(b=>b.textContent);
+ assert.deepEqual(labels(),['Проверить','Журнал','⋯']);
+ assert.deepEqual(get('remotes').children[0].children[0].children[1].children.map(b=>b.textContent),['Синхронизировать','Обзор','⋯']);
+ // Run the real preview workflow with a stub journal. Marker creation is
+ // confirmed first; scheduling and initialization are not part of this action.
+ vm.runInContext("openLog=async()=>{}",context);
+ await vm.runInContext("run(state.jobs[0],'preview')",context);
+ assert.deepEqual(requests.map(([url])=>url),['./api/markers','./api/start']);
+ assert.equal(JSON.parse(requests[1][1].body).kind,'preview');
+ j.previewed=true;vm.runInContext("render()",context);
+ assert.deepEqual(labels(),['Первый запуск','Журнал','⋯']);
+ j.initialized=true;vm.runInContext("render()",context);
+ assert.deepEqual(labels(),['Включить синхронизацию','Журнал','⋯']);
+ j.enabled=true;vm.runInContext("render()",context);
+ assert.deepEqual(labels(),['Выключить синхронизацию','Журнал','⋯']);
+ fixture.active=j.id;vm.runInContext("render()",context);
+ assert.deepEqual(labels(),['Остановить','Журнал','⋯']);
+ fixture.active=null;
+ vm.runInContext("openActions('job','j')",context);
+ const actions=get('actions-list').children.map(b=>b.textContent);
+ assert.ok(actions.includes('Синхронизировать сейчас')&&actions.includes('Пробный запуск (Dry Run)')&&actions.includes('Изменить настройки')&&actions.includes('Удалить задание'));
+ const form=get('job-form');form.elements.max_delete.value='20';
+ for(const [mode,hidden,summary] of [['copy',true,''],['sync',false,'20 файлов'],['bisync',false,'20%']]){
+  form.elements.mode.value=mode;vm.runInContext("modeHint()",context);
+  assert.equal(get('job-limits').hidden,hidden);assert.equal(form.elements.max_delete.disabled,hidden);
+  if(!hidden)assert.ok(get('job-limit-summary').textContent.includes(summary));
+ }
+ // Declining the first-time marker confirmation never starts a transfer.
+ j.enabled=false;j.previewed=false;j.initialized=false;requests.length=0;
+ vm.runInContext("confirm=()=>false",context);
+ await vm.runInContext("run(state.jobs[0],'preview')",context);
+ assert.equal(requests.length,0);
+});

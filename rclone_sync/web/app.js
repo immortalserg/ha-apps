@@ -80,6 +80,7 @@ function renderActions(){
   // Primary action walks the user through the safe first-run flow.
   if(j.mode==='bisync'&&!j.initialized&&j.previewed)add('Первый запуск',()=>run(j,'initialize'),'secondary',busy);
   add('Изменить настройки',()=>openJob(j),'secondary',busy);
+  if(j.blocked_files?.length)add('Повторно проверить пропущенные',async()=>{if(confirm('Сбросить список автоматически пропущенных файлов? После этого потребуется новая проверка и для Bisync — первый запуск.'))await post('reset_blocked',{id:j.id},'Список пропущенных сброшен. Выполните проверку.')},'secondary',busy);
   add('Удалить задание',async()=>{if(confirm('Удалить только задание? Файлы не удаляются.'))await post('delete_job',{id:j.id},'Задание удалено.')},'danger',busy);
  }else{
   add('Проверить доступ',()=>checkRemote(item),'secondary',busy||checkingRemote!==null);
@@ -108,6 +109,10 @@ function render(){
   const paths=el('div','paths');paths.append(el('span','',j.source),el('span','',(j.mode==='bisync'?'↔':'→')+' '+j.target));row.append(paths);
   row.append(el('div','entry-meta','Последний запуск: '+date(j.last_run)+(j.last_trigger?' · '+triggerLabel(j.last_trigger):'')+(j.enabled&&j.next_run?' · по расписанию: '+date(j.next_run):'')+(j.mode==='bisync'?(j.initialized?' · Bisync готов':' · Требуется инициализация'):'')));
   if(j.exclusions?.length)row.append(el('div','entry-meta','Исключено: '+j.exclusions.length));
+  if(j.blocked_files?.length){
+   const details=el('details','limit-options'),summary=el('summary','monitor-warning','Пропущено провайдером: '+j.blocked_files.length);
+   details.append(summary);for(const path of j.blocked_files)details.append(el('div','entry-meta',path));row.append(details);
+  }
   if(j.enabled&&j.auto_pending)row.append(el('div','entry-meta','Ожидает автоматического запуска: '+date(j.auto_pending)));
   if(j.enabled)for(const m of Object.values(j.monitor_status||{}))row.append(el('div',m.warning?'entry-meta monitor-warning':'entry-meta',m.message));
   const a=el('div','job-actions');
@@ -120,7 +125,7 @@ function render(){
 async function refresh(){if(refreshing)return;refreshing=true;try{state=await api('state');render();if(logId){if(!state.jobs.some(j=>j.id===logId)){logId=null;$('log-panel').hidden=true}else await updateLog()}}finally{refreshing=false}}
 async function run(j,kind){
  if(pendingJob!==null)return;
- if(kind==='initialize'&&!confirm('Первичная Bisync объединит каталоги. При одинаковых именах rclone предпочитает более новую версию. Проверьте Dry Run и резервные копии. Продолжить?'))return;
+ if(kind==='initialize'&&!confirm('Первичная Bisync объединит каталоги. Одноимённые файлы в Google Drive могут быть переименованы без удаления. При новом запрете скачивания приложение исключит файл и автоматически переинициализирует Bisync; возможен возврат ранее удалённых файлов или выбор более новой версии. Проверьте Dry Run и резервные копии. Продолжить?'))return;
  if(kind==='run'&&j.mode!=='copy'&&!confirm('Синхронизация может изменять и удалять файлы. Запустить?'))return;
  const prepare=kind==='preview'&&j.mode==='bisync'&&!j.initialized;
  if(prepare&&!confirm('Для проверки Bisync будут созданы пустые защитные файлы RCLONE_TEST в обеих папках, если их ещё нет. Пользовательские файлы не будут изменены. Продолжить?'))return;
@@ -134,8 +139,8 @@ async function run(j,kind){
 async function openLog(j){logId=j.id;$('log-title').textContent='Журнал: '+j.name;$('log-panel').hidden=false;await updateLog();$('log-panel').scrollIntoView({behavior:'smooth'})}
 function logWarnings(log){
  const messages=[];
- if(/cannotDownloadAbusiveFile|identified as malware or spam/i.test(log))messages.push('Google Drive заблокировал скачивание подозрительного файла. Найдите его имя в журнале, проверьте файл в Google Drive или исключите его из задания. Защита Google не обходится. Для Bisync повторите проверку и первый запуск.');
- if(/Duplicate object found/i.test(log))messages.push('В хранилище есть объекты с одинаковым именем и путём. Rclone игнорирует дубликаты. Проверьте их в облаке, при необходимости переименуйте вручную; приложение ничего не удаляет автоматически.');
+ if(/cannotDownloadAbusiveFile|identified as malware or spam/i.test(log))messages.push('Google Drive заблокировал скачивание подозрительного файла. Приложение исключает его с обеих сторон и повторяет синхронизацию, если это единственная причина ошибки. Защита Google не обходится.');
+ if(/Duplicate object found/i.test(log))messages.push('В хранилище есть объекты с одинаковым именем и путём. Приложение автоматически переименовывает однозначно различимые файлы Google Drive с OAuth при настоящем запуске. Если дубликаты остались, проверьте разрешения, одноимённые папки и ярлыки. Ничего не удаляется автоматически.');
  return messages;
 }
 async function updateLog(){const data=await api('log?id='+encodeURIComponent(logId));const p=$('log-content');if(p.textContent!==data.text){p.textContent=data.text||'Журнал пока пуст.';p.scrollTop=p.scrollHeight}

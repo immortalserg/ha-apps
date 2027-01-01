@@ -688,6 +688,77 @@ class RcloneSyncTests(unittest.TestCase):
                     self.assertFalse(any("not-google" in arg for arg in args))
                     self.c.setup.cancel(state["id"])
 
+    def test_structured_google_logs_only_skip_known_denials(self):
+        j=self.job()
+        event=dict(time="now",level="error",object="blocked.apk",msg="Failed to copy: googleapi: Error 403 cannotDownloadAbusiveFile")
+        def command_for(events):
+            source="import sys; print("+repr("\n".join(json.dumps(e) for e in events))+"); sys.exit(1)"
+            return [sys.executable,"-c",source]
+        with tempfile.TemporaryFile(mode="w+t",encoding="utf-8") as out:
+            with patch.object(self.app,"command",return_value=command_for([event])):
+                code,denied=self.c.transfer_attempt(j,"run",None,out,True)
+            self.assertEqual((code,denied),(1,{"blocked.apk"}))
+            other=dict(time="now",level="error",object="other.txt",msg="No space left on device")
+            with patch.object(self.app,"command",return_value=command_for([event,other])):
+                code,denied=self.c.transfer_attempt(j,"run",None,out,True)
+            self.assertEqual((code,denied),(1,set()))
+
+    def test_automatic_skip_copy_preserves_existing_and_persists(self):
+        j=self.job("copy")
+        (self.source/"blocked [1].apk").write_text("cloud")
+        (self.target/"blocked [1].apk").write_text("local existing")
+        (self.source/"normal.txt").write_text("normal")
+        self.assertEqual(self.run_job(j,"preview")["status"],"preview_ok")
+        original=self.c.transfer_attempt
+        calls=[]
+        def attempt(job,kind,work,out,structured):
+            calls.append(list(job.get("blocked_files",[])))
+            if len(calls)==1:
+                return 1,{"blocked [1].apk"}
+            return original(job,kind,work,out,structured)
+        with patch.object(self.c,"transfer_attempt",side_effect=attempt):
+            self.assertEqual(self.run_job(j,"run")["status"],"success",self.c.tail(j["id"]))
+        self.assertEqual(calls,[[],["blocked [1].apk"]])
+        self.assertEqual((self.target/"blocked [1].apk").read_text(),"local existing")
+        self.assertEqual((self.target/"normal.txt").read_text(),"normal")
+        self.assertEqual(self.app.Controller().get(j["id"])["blocked_files"],["blocked [1].apk"])
+        self.assertIn("ПРОПУЩЕН:",self.c.tail(j["id"]))
+        self.c.reset_blocked(j["id"])
+        self.assertFalse(j["blocked_files"])
+        self.assertFalse(j["previewed"])
+
+    def test_automatic_skip_reinitializes_bisync_without_removing_blocked_files(self):
+        if "--resync-mode" not in subprocess.run([self.app.RCLONE,"bisync","--help"],capture_output=True,text=True).stdout:
+            self.skipTest("Test requires a recent rclone with --resync-mode")
+        j=self.job("bisync")
+        (self.source/"blocked.apk").write_text("old version")
+        (self.source/"normal.txt").write_text("old")
+        self.c.prepare_markers(j["id"])
+        self.assertEqual(self.run_job(j,"preview")["status"],"preview_ok",self.c.tail(j["id"]))
+        self.assertEqual(self.run_job(j,"initialize")["status"],"success",self.c.tail(j["id"]))
+        self.c.schedule(j["id"],True)
+        (self.source/"blocked.apk").write_text("blocked cloud updated")
+        (self.target/"blocked.apk").write_text("different local")
+        (self.source/"normal.txt").write_text("new version")
+        (self.source/"new.txt").write_text("new")
+        original=self.c.transfer_attempt
+        calls=[]
+        def attempt(job,kind,work,out,structured):
+            calls.append((job["initialized"],list(job.get("blocked_files",[]))))
+            if len(calls)==1:
+                return 1,{"blocked.apk"}
+            return original(job,kind,work,out,structured)
+        with patch.object(self.c,"transfer_attempt",side_effect=attempt):
+            result=self.run_job(j,"run")
+        self.assertEqual(result["status"],"success",self.c.tail(j["id"]))
+        self.assertEqual(calls,[(True,[]),(False,["blocked.apk"])])
+        self.assertTrue(result["enabled"]);self.assertTrue(result["initialized"])
+        self.assertEqual((self.source/"blocked.apk").read_text(),"blocked cloud updated")
+        self.assertEqual((self.target/"blocked.apk").read_text(),"different local")
+        self.assertEqual((self.target/"normal.txt").read_text(),"new version")
+        self.assertEqual((self.target/"new.txt").read_text(),"new")
+        self.assertEqual(self.run_job(j,"run")["status"],"success",self.c.tail(j["id"]))
+
     def test_google_monitor_queues_once_and_uses_existing_oauth(self):
         self.c.add_drive(dict(name="google",token='{"access_token":"fake-access","refresh_token":"fake-refresh"}'))
         j = self.c.put_job(dict(name="Drive", mode="bisync", source="google:", target=str(self.target),

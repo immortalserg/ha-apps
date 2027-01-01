@@ -22,6 +22,7 @@ from pathlib import Path
 from urllib.parse import urlsplit, parse_qs, urlencode
 
 from auto_sync import make_local_watch, drive_changes, DriveError, remote_fingerprint
+from drive_policy import duplicate_groups, rename_group, blocked_object, eligible, policy_denial
 
 DATA = Path(os.environ.get("RCLONE_SYNC_DATA", "/data"))
 ROOTS = [Path(p).resolve() for p in os.environ.get("RCLONE_SYNC_ROOTS", "/share:/media").split(":")]
@@ -175,12 +176,12 @@ def auto_options(data, old, source, target, mode, c):
 
 def auto_signature(job):
     return (job["source"], job["target"], job["mode"], job.get("scope", "tree"),
-            tuple(job.get("exclusions", [])), *(job.get(k, v) for k, v in AUTO_DEFAULTS.items()))
+            tuple(effective_exclusions(job)), *(job.get(k, v) for k, v in AUTO_DEFAULTS.items()))
 
 def new_job(name, source, target, mode, minutes, limit, ident=None, scope="tree", auto=None):
     return dict(id=ident or uuid.uuid4().hex, name=name, mode=mode, source=source, target=target,
                 interval=minutes, max_delete=limit, scope=scope, enabled=False, previewed=False,
-                initialized=False, status="new", last_run=None, next_run=None, exit_code=None, exclusions=[], job_type="selected",
+                initialized=False, status="new", last_run=None, next_run=None, exit_code=None, exclusions=[], blocked_files=[], job_type="selected",
                 **(auto or AUTO_DEFAULTS))
 
 def path_parts(value):
@@ -234,10 +235,13 @@ def literal_glob(path):
     # (filter files trim whitespace). Slash is only a path separator.
     return "".join("\\" + ch if ch in "*?[]{}" else "\\x20" if ch == " " else ch for ch in path)
 
+def effective_exclusions(job):
+    return sorted(set(job.get("exclusions", [])) | set(job.get("blocked_files", [])))
+
 def scope_filters(job, bisync=False):
     # For existing root-files jobs, retain their original filter arguments.
     direct = ["- /*/", "+ /*", "- **"] if job.get("scope") == "files" else []
-    exclusions = job.get("exclusions", [])
+    exclusions = effective_exclusions(job)
     if not exclusions:
         return [arg for rule in direct for arg in ("--filter", rule)]
     rules = ["- /" + literal_glob(path) + ("**" if path.endswith("/") else "") for path in exclusions] + direct
@@ -795,6 +799,7 @@ class Controller:
         self.jobs = json.loads(STATE.read_text()) if STATE.exists() else {}
         for j in self.jobs.values():
             j.setdefault("exclusions", [])
+            j.setdefault("blocked_files", [])
             for k, v in AUTO_DEFAULTS.items():
                 j.setdefault(k, v)
             if not j["periodic"]:
@@ -988,6 +993,7 @@ class Controller:
                         raise ValueError("Пути пересекаются с заданием «" + other["name"] + "». Удалите прежнее задание (файлы сохранятся) или выберите другой каталог.")
             changed = not old or old.get("scope", "tree") != scope or old.get("exclusions", []) != exclusions or any(old[k] != fields[k] for k in ("mode", "source", "target", "max_delete"))
             if changed:
+                fields["blocked_files"] = list(old.get("blocked_files", [])) if old and old["source"] == a and old["target"] == b else []
                 fields.update(enabled=False, previewed=False, initialized=False, status="new", last_run=None, next_run=None, exit_code=None)
             else:
                 fields = {**old, **fields}
@@ -1149,41 +1155,182 @@ class Controller:
             args.append("--dry-run")
         return args
 
+    def reset_blocked(self, ident):
+        with self.lock:
+            self.idle()
+            j = self.get(ident)
+            if not j.get("blocked_files"):
+                return
+            j.update(blocked_files=[], enabled=False, initialized=False, previewed=False, next_run=None, status="new")
+            self.pending.pop(ident, None)
+            self.monitor_status.pop(ident, None)
+            self.save()
+
+    def drive_paths(self, job):
+        c = config()
+        result = []
+        for key in ("source", "target"):
+            path = job[key]
+            name = path.partition(":")[0]
+            if not path.startswith("/") and name in c and c[name].get("type") == "drive":
+                result.append((key, path, name, bool(c[name].get("token"))))
+        return result
+
+    def drive_preflight(self, job, paths, preview, log):
+        # List only once per Drive side, never request file contents. Reserve
+        # names from both sides so a renamed cloud file cannot overwrite a
+        # pre-existing unrelated local file with the same suffix.
+        def listing(path, drive=False, missing_ok=False):
+            args = ["lsjson", path, "--no-modtime", "--no-mimetype"]
+            args += ["--max-depth", "1"] if job.get("scope") == "files" else ["--recursive"]
+            if drive:
+                args.append("--drive-skip-shortcuts")
+            try:
+                result = json.loads(invoke(args, timeout=300))
+            except ValueError as exc:
+                if missing_ok and "(NOT_FOUND)" in str(exc):
+                    return []
+                raise
+            if not isinstance(result, list):
+                raise ValueError("Invalid cloud listing.")
+            return result
+        entries, groups = {}, {}
+        reserved = set()
+        for key, path, name, oauth in paths:
+            if not oauth:
+                log("Автопереименование требует OAuth Google Drive: " + name)
+                continue
+            if self.cancelled:
+                raise ValueError("Cancelled.")
+            entries[key] = listing(path, True, key == "target" and job["mode"] != "bisync")
+            groups[key] = duplicate_groups(entries[key], job)
+        if not any(groups.values()):
+            return
+        for key in ("source", "target"):
+            if key not in entries:
+                entries[key] = listing(job[key], missing_ok=(key == "target" and job["mode"] != "bisync"))
+            reserved.update(e["Path"].casefold() for e in entries[key] if isinstance(e.get("Path"), str))
+        for key, path, name, oauth in paths:
+            if not groups.get(key):
+                continue
+            auth = self.drive_auth(name, for_job=True)
+            if not auth:
+                raise ValueError("Не удалось получить OAuth-токен Google Drive для переименования.")
+            access, shared_drive, _ = auth
+            for relative, group in groups[key]:
+                try:
+                    rename_group(relative, group, access, reserved, job, preview,
+                        log, shared_drive, cancelled=lambda: self.cancelled)
+                except DriveError as e:
+                    # No fallback to dedupe/move/delete or to another object's ID.
+                    if e.status in (403, 404):
+                        log("Недоступно переименование дубликата Google Drive: " + relative)
+                        continue
+                    raise ValueError("Google Drive: ошибка проверки или переименования дубликатов.") from None
+
+    def transfer_attempt(self, j, kind, work, out, structured):
+        args = self.build_args(j, kind, work)
+        blocked = set()
+        unrelated_error = False
+        if structured:
+            # Explicitly keep protection enabled even for imported Drive configs.
+            args += ["--use-json-log", "--drive-acknowledge-abuse=false"]
+        with self.lock:
+            if self.cancelled:
+                raise ValueError("Cancelled before process start.")
+            p = subprocess.Popen(command(args), stdout=subprocess.PIPE if structured else out,
+                stderr=subprocess.STDOUT, start_new_session=True,
+                **({"text": True, "encoding": "utf-8", "errors": "replace"} if structured else {}))
+            self.process = p
+        if structured:
+            with p.stdout as stream:
+                for line in stream:
+                    try:
+                        event = json.loads(line)
+                        if not isinstance(event, dict):
+                            raise ValueError()
+                        obj = event.get("object")
+                        message = event.get("msg", "")
+                        out.write(f"{event.get('time', '')} {str(event.get('level', '')).upper()}: "
+                                  + (str(obj) + ": " if obj else "") + str(message) + "\n")
+                        denied = blocked_object(event)
+                        if denied and eligible(denied, j):
+                            blocked.add(denied)
+                        # Avoid treating unrelated critical errors as a blocked file.
+                        # The generic abort summary follows a policy denial in Bisync.
+                        if (event.get("level") in ("error", "critical")
+                                and not policy_denial(message)
+                                and not re.fullmatch(r"Bisync aborted\. Must run --resync to recover\.?|"
+                                                     r"(?:Attempt \d+/\d+ failed with \d+ errors? and: )?not deleting (?:files|directories) as there were IO errors\.?",
+                                                     str(message), re.I)):
+                            unrelated_error = True
+                    except (ValueError, TypeError, AttributeError):
+                        out.write(line)
+                    out.flush()
+        return p.wait(), set() if unrelated_error else blocked
+
     def worker(self, j, kind):
         ident = j["id"]
         code = -1
         path = log_path(ident)
+        actual_resync = kind == "initialize"
         try:
             with open(path, "w", encoding="utf-8", opener=lambda p, f: os.open(p, f, 0o600)) as out:
-                out.write(f"{stamp()} | {kind} | {j['mode']}\n")
+                def log(message):
+                    out.write(message + "\n")
+                    out.flush()
+                log(f"{stamp()} | {kind} | {j['mode']}")
                 if kind != "preview":
-                    out.write("Trigger: " + j.get("last_trigger", "manual") + "\n")
-                out.flush()
-                if j["mode"] == "sync":
-                    # Never mirror an apparently empty source, even with dry-run disabled.
-                    listing = json.loads(invoke(["size", j["source"], "--json", *scope_filters(j)], timeout=300))
-                    if not listing.get("count"):
-                        raise ValueError("Empty source: mirror stopped to protect destination.")
+                    log("Trigger: " + j.get("last_trigger", "manual"))
+                drive_paths = self.drive_paths(j)
+                if drive_paths:
+                    self.drive_preflight(j, drive_paths, kind == "preview", log)
+                if j.get("blocked_files"):
+                    log("Автоматически пропущены (запрет скачивания): " + ", ".join(j["blocked_files"]))
                 # A dry run never touches the production bisync listing database.
-                with contextlib.ExitStack() as stack:
-                    work = None
-                    if j["mode"] == "bisync":
-                        real = DATA / "bisync" / ident
-                        if kind == "preview":
-                            work = Path(stack.enter_context(tempfile.TemporaryDirectory(dir=DATA / "bisync")))
-                            if j["initialized"] and real.exists():
-                                shutil.copytree(real, work, dirs_exist_ok=True)
-                        elif kind == "initialize":
-                            # Explicit reinitialization: discard only the old listing database.
-                            if real.exists():
+                # A newly blocked path changes both sides' filter, so retry using
+                # the explicitly authorized no-deletion resync instead of bypassing
+                # rclone's filter checksum / deletion safety checks.
+                for attempt in range(11):
+                    if j["mode"] == "sync":
+                        listing = json.loads(invoke(["size", j["source"], "--json", *scope_filters(j)], timeout=300))
+                        if not listing.get("count"):
+                            raise ValueError("Empty source: mirror stopped to protect destination.")
+                    with contextlib.ExitStack() as stack:
+                        work = None
+                        if j["mode"] == "bisync":
+                            real = DATA / "bisync" / ident
+                            if kind == "preview":
+                                work = Path(stack.enter_context(tempfile.TemporaryDirectory(dir=DATA / "bisync")))
+                                if j["initialized"] and real.exists():
+                                    shutil.copytree(real, work, dirs_exist_ok=True)
+                            elif actual_resync and real.exists():
                                 shutil.rmtree(real)
+                        code, denied = self.transfer_attempt(j, kind, work, out, bool(drive_paths))
+                    if code == 0 or self.cancelled or kind == "preview" or not denied or attempt == 10:
+                        break
+                    previous = set(j.get("blocked_files", []))
+                    fresh = denied - previous
+                    if not fresh or len(previous | fresh) > 200:
+                        break
                     with self.lock:
                         if self.cancelled:
-                            raise ValueError("Cancelled before process start.")
-                        self.process = subprocess.Popen(command(self.build_args(j, kind, work)), stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
-                        p = self.process
-                    code = p.wait()
+                            break
+                        j["blocked_files"] = sorted(previous | fresh)
+                        current = self.jobs[ident]
+                        current["blocked_files"] = j["blocked_files"][:]
+                        if j["mode"] == "bisync":
+                            actual_resync = True
+                            j["initialized"] = current["initialized"] = False
+                        self.save()
+                    for name in sorted(fresh):
+                        log("ПРОПУЩЕН: " + name + " — провайдер запретил скачивание; существующие копии не удаляются.")
+                    if actual_resync:
+                        log("Bisync: автоматическая переинициализация с исключениями (без распространения удалений; при совпадении имён выбирается более новая версия).")
+                    log("Продолжаем синхронизацию остальных файлов.")
+                    code = -1  # a subsequent failure before transfer is not success
         except Exception as e:
+            code = -1
             with contextlib.suppress(Exception):
                 with path.open("a", encoding="utf-8") as out:
                     out.write("\nError: " + str(e) + "\n")
@@ -1196,7 +1343,7 @@ class Controller:
                 if code == 0 and not cancelled:
                     if kind == "preview":
                         job["previewed"] = True
-                    elif kind == "initialize":
+                    elif actual_resync:
                         job["initialized"] = True
                 else:
                     job["enabled"] = False
@@ -1278,7 +1425,7 @@ class Controller:
                         if key not in watches:
                             if retry.get(key, 0) > time.monotonic():
                                 continue
-                            watches[key] = make_local_watch(key[1], job.get("scope") == "files", job["mode"] == "bisync", job.get("exclusions", []))
+                            watches[key] = make_local_watch(key[1], job.get("scope") == "files", job["mode"] == "bisync", effective_exclusions(job))
                             retry.pop(key, None)
                             # Reconcile once after startup/re-enabling to cover offline edits.
                             self.queue_trigger(job, "local")
@@ -1296,11 +1443,11 @@ class Controller:
             for watch, _ in watches.values():
                 watch.close()
 
-    def drive_auth(self, name, force=False):
+    def drive_auth(self, name, force=False, for_job=False):
         # Serialize rclone's refresh with jobs, remote settings and the OAuth wizard.
         # The network changes request itself runs outside this lock.
         with self.lock:
-            if self.active or self.setup.busy() or self.poll_process:
+            if (self.active and not for_job) or self.setup.busy() or self.poll_process:
                 return None
             try:
                 c = config()
@@ -1617,6 +1764,7 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/job": c.put_job(data)
             elif path == "/api/jobs/batch": self.send(200, {"jobs": c.put_jobs_batch(data)}); return
             elif path == "/api/delete_job": c.delete_job(data.get("id"))
+            elif path == "/api/reset_blocked": c.reset_blocked(data.get("id"))
             elif path == "/api/markers": c.prepare_markers(data.get("id"))
             elif path == "/api/schedule": c.schedule(data.get("id"), data.get("enabled") is True)
             elif path == "/api/start": c.start(data.get("id"), data.get("kind"))

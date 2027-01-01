@@ -1,3 +1,9 @@
+# 0.5.1
+
+- Automatically rename distinct same-path Google Drive OAuth files by object ID; no deletion, merging or content transfer for rename. Preview reports the proposed changes without renaming. Preserve native Docs export extensions and avoid names already present on either side.
+- Detect explicit per-file download denials in structured rclone logs, exclude exact paths on both sides, persist skipped files and retry the remaining transfer. Automatically reinitialize Bisync when a newly blocked path changes filters, respecting empty-source guard and deletion limits. Keep other errors visible.
+- Show skipped files and an explicit reset/recheck action in the web interface.
+
 # 0.5.0
 
 - Enable change-triggered synchronization for other configured rclone remotes by polling filtered listing metadata, with retry, startup reconciliation and preemption for interactive actions or transfers. Retain the specialized Google Drive Changes API.

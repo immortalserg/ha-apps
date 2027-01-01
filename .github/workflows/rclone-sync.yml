@@ -1,0 +1,28 @@
+name: Rclone Sync app CI
+on:
+  push:
+    paths:
+      - 'rclone_sync/**'
+      - '.github/workflows/rclone-sync.yml'
+  pull_request:
+    paths:
+      - 'rclone_sync/**'
+      - '.github/workflows/rclone-sync.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate JavaScript
+        run: node --check rclone_sync/web/app.js
+      - name: Build app container
+        run: docker build -t rclone-sync-test rclone_sync
+      - name: Test packaged rclone and controller
+        run: |
+          docker run --rm --entrypoint rclone rclone-sync-test version
+          docker run --rm --entrypoint python3 \
+            -v "$PWD/rclone_sync/tests:/app/tests:ro" \
+            rclone-sync-test -m unittest discover -s /app/tests -v

@@ -19,6 +19,8 @@
 - **LibreTranslate** - локальный сервер перевода для Home Assistant и Paperless Auto Metadata. После установки API доступен на `http://HOME_ASSISTANT_IP:5000` (только в доверенной сети).
 - **Xibo CMS (experimental)** — сервер управления цифровыми экранами. Требует отдельные MySQL и XMR. [Установка и ограничения](xibo_cms/README.md).
 
+- **Rclone Sync (experimental)** — синхронизация файлов с облачными хранилищами, Copy/Sync/Bisync, расписание, Dry Run и веб-интерфейс через Ingress. [Инструкция](rclone_sync/README.md).
+
 ## Paperless Auto Metadata v1.5.0
 
 Добавь каталог в Home Assistant → Settings → Apps → App Store → ⋮ → Repositories, установи приложение и открой **Open Web UI**.

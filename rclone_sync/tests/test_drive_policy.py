@@ -44,6 +44,13 @@ class DrivePolicyTests(unittest.TestCase):
         self.assertEqual(calls,[("b","Новая таблица (3)"),("c","Новая таблица (4)")])
         self.assertIn("новая таблица (4).xlsx",reserved)
 
+    def test_link_export_names_rename_native_title_not_html(self):
+        docs={i:self.item(i) for i in ("a","b")}
+        calls=[]
+        with patch.object(policy,"metadata",side_effect=lambda token,i:docs[i]),patch.object(policy,"raw_name_taken",return_value=False),patch.object(policy,"request",side_effect=lambda token,ident,name,query:(calls.append(name) or dict(id=ident,name=name))):
+            policy.rename_group("Новая таблица.link.html",[dict(ID="a"),dict(ID="b")],"token",set(),{},False,lambda _:None)
+        self.assertEqual(calls,["Новая таблица (1)"])
+
     def test_distinct_parents_and_unrenameable_skip(self):
         docs={"a":self.item("a",parent="p1"),"b":self.item("b",parent="p2")}
         logs=[]

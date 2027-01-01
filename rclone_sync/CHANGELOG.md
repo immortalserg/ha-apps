@@ -1,3 +1,8 @@
+# 0.5.2
+
+- Choose Office export or browser links for native Google documents in whole-folder and selected-folder jobs. Browser links are local HTML files, independent of Insync or a platform-specific shortcut handler.
+- Exclude generated and legacy Google document pointers from normal transfers in link mode. Protect matching earlier exports from deletion or re-upload; do not overwrite unrelated local files. Native documents remain cloud-owned.
+
 # 0.5.1
 
 - Automatically rename distinct same-path Google Drive OAuth files by object ID; no deletion, merging or content transfer for rename. Preview reports the proposed changes without renaming. Preserve native Docs export extensions and avoid names already present on either side.

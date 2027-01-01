@@ -23,6 +23,7 @@ from urllib.parse import urlsplit, parse_qs, urlencode
 
 from auto_sync import make_local_watch, drive_changes, DriveError, remote_fingerprint
 from drive_policy import duplicate_groups, rename_group, blocked_object, eligible, policy_denial
+from drive_links import LINK_SUFFIXES, is_link_mode, native_entries, build_plan, apply_plan, in_scope
 
 DATA = Path(os.environ.get("RCLONE_SYNC_DATA", "/data"))
 ROOTS = [Path(p).resolve() for p in os.environ.get("RCLONE_SYNC_ROOTS", "/share:/media").split(":")]
@@ -133,6 +134,21 @@ def remote_poll_paths(job, c):
     return sorted({p for p in monitored_paths(job) if not p.startswith("/")
                    and p.partition(":")[0] in c and p.partition(":")[0] not in direct})
 
+def google_docs_options(data, old, source, target, mode, c):
+    value = data.get("google_docs", (old or {}).get("google_docs", "export"))
+    if value not in ("export", "links"):
+        raise ValueError("Выберите формат Google Документов.")
+    def drive(path):
+        name = path.partition(":")[0]
+        return not path.startswith("/") and name in c and c[name].get("type") == "drive"
+    available = (drive(source) and target.startswith("/")) or (mode == "bisync" and source.startswith("/") and drive(target))
+    if value == "links" and not available:
+        raise ValueError("Режим ссылок доступен для загрузки Google Drive в локальную папку или двусторонней синхронизации с ней.")
+    return value
+
+def google_transfer_flags(job):
+    return ["--drive-skip-gdocs=true"] if is_link_mode(job) else []
+
 def auto_options(data, old, source, target, mode, c):
     opts = {}
     job = dict(source=source, target=target, mode=mode)
@@ -176,12 +192,12 @@ def auto_options(data, old, source, target, mode, c):
 
 def auto_signature(job):
     return (job["source"], job["target"], job["mode"], job.get("scope", "tree"),
-            tuple(effective_exclusions(job)), *(job.get(k, v) for k, v in AUTO_DEFAULTS.items()))
+            job.get("google_docs", "export"), tuple(effective_exclusions(job)), *(job.get(k, v) for k, v in AUTO_DEFAULTS.items()))
 
-def new_job(name, source, target, mode, minutes, limit, ident=None, scope="tree", auto=None):
+def new_job(name, source, target, mode, minutes, limit, ident=None, scope="tree", auto=None, google_docs="export"):
     return dict(id=ident or uuid.uuid4().hex, name=name, mode=mode, source=source, target=target,
                 interval=minutes, max_delete=limit, scope=scope, enabled=False, previewed=False,
-                initialized=False, status="new", last_run=None, next_run=None, exit_code=None, exclusions=[], blocked_files=[], job_type="selected",
+                initialized=False, status="new", last_run=None, next_run=None, exit_code=None, exclusions=[], blocked_files=[], google_docs=google_docs, doc_protected=[], doc_links={}, link_history=google_docs == "links", job_type="selected",
                 **(auto or AUTO_DEFAULTS))
 
 def path_parts(value):
@@ -236,18 +252,19 @@ def literal_glob(path):
     return "".join("\\" + ch if ch in "*?[]{}" else "\\x20" if ch == " " else ch for ch in path)
 
 def effective_exclusions(job):
-    return sorted(set(job.get("exclusions", [])) | set(job.get("blocked_files", [])))
+    return sorted(set(job.get("exclusions", [])) | set(job.get("blocked_files", [])) | set(job.get("doc_protected", [])))
 
 def scope_filters(job, bisync=False):
     # For existing root-files jobs, retain their original filter arguments.
     direct = ["- /*/", "+ /*", "- **"] if job.get("scope") == "files" else []
     exclusions = effective_exclusions(job)
-    if not exclusions:
+    link_rules = ["- *" + suffix for suffix in LINK_SUFFIXES] if is_link_mode(job) or job.get("link_history") else []
+    if not exclusions and not link_rules:
         return [arg for rule in direct for arg in ("--filter", rule)]
-    rules = ["- /" + literal_glob(path) + ("**" if path.endswith("/") else "") for path in exclusions] + direct
+    rules = link_rules + ["- /" + literal_glob(path) + ("**" if path.endswith("/") else "") for path in exclusions] + direct
     # Bisync tracks the contents of its special filters file. The same rules
     # also guard the source-size check and Copy/Sync.
-    path = DATA / "filters" / (job["id"] + ".txt")
+    path = Path(job["_preview_filter"]) if job.get("_preview_filter") else DATA / "filters" / (job["id"] + ".txt")
     content = "\n".join(rules) + "\n"
     if not path.exists() or path.read_text(encoding="utf-8") != content:
         atomic(path, content)
@@ -800,6 +817,10 @@ class Controller:
         for j in self.jobs.values():
             j.setdefault("exclusions", [])
             j.setdefault("blocked_files", [])
+            j.setdefault("google_docs", "export")
+            j.setdefault("doc_protected", [])
+            j.setdefault("doc_links", {})
+            j.setdefault("link_history", j["google_docs"] == "links")
             for k, v in AUTO_DEFAULTS.items():
                 j.setdefault(k, v)
             if not j["periodic"]:
@@ -984,16 +1005,21 @@ class Controller:
             if job_type not in ("whole", "selected"):
                 raise ValueError("Некорректный тип задания.")
             auto = auto_options(data, old, a, b, mode, c)
-            fields = dict(id=ident, name=name, mode=mode, source=a, target=b, interval=minutes, max_delete=limit, scope=scope, exclusions=exclusions, job_type=job_type, **auto)
+            google_docs=google_docs_options(data, old, a, b, mode, c)
+            fields = dict(id=ident, name=name, mode=mode, source=a, target=b, interval=minutes, max_delete=limit, scope=scope, exclusions=exclusions, job_type=job_type, google_docs=google_docs, **auto)
             for other in self.jobs.values():
                 if other["id"] != ident and jobs_conflict(fields, other):
                     # Existing legacy overlapping jobs may edit non-path settings,
                     # but creating a root job over folder jobs is unsafe.
                     if not old or any(old.get(k, "tree" if k == "scope" else None) != fields[k] for k in ("source", "target", "mode", "scope")):
                         raise ValueError("Пути пересекаются с заданием «" + other["name"] + "». Удалите прежнее задание (файлы сохранятся) или выберите другой каталог.")
-            changed = not old or old.get("scope", "tree") != scope or old.get("exclusions", []) != exclusions or any(old[k] != fields[k] for k in ("mode", "source", "target", "max_delete"))
+            changed = not old or old.get("google_docs", "export") != google_docs or old.get("scope", "tree") != scope or old.get("exclusions", []) != exclusions or any(old[k] != fields[k] for k in ("mode", "source", "target", "max_delete"))
             if changed:
-                fields["blocked_files"] = list(old.get("blocked_files", [])) if old and old["source"] == a and old["target"] == b else []
+                same_paths = old and old["source"] == a and old["target"] == b
+                fields["blocked_files"] = list(old.get("blocked_files", [])) if same_paths else []
+                fields["doc_protected"] = list(old.get("doc_protected", [])) if same_paths and google_docs == "links" else []
+                fields["doc_links"] = dict(old.get("doc_links", {})) if same_paths else {}
+                fields["link_history"] = google_docs == "links" or bool(same_paths and old.get("link_history"))
                 fields.update(enabled=False, previewed=False, initialized=False, status="new", last_run=None, next_run=None, exit_code=None)
             else:
                 fields = {**old, **fields}
@@ -1063,6 +1089,7 @@ class Controller:
                 if any(jobs_conflict(candidate, j) for j in self.jobs.values()):
                     raise ValueError("Пути пересекаются с существующим заданием. Выберите другой каталог.")
             options = [auto_options(data, None, source, target, mode, c) for source, target, _, _ in pairs]
+            doc_modes = [google_docs_options(data, None, source, target, mode, c) for source, target, _, _ in pairs]
             # This is an explicit user action. No files are transferred; prepare empty
             # destination directories for preview and bisync markers. Never delete
             # directories on failure (they might already contain files).
@@ -1076,8 +1103,8 @@ class Controller:
                 else:
                     invoke(["mkdir", target])
                 endpoint(target, c)
-            jobs = [new_job(relative[-100:], source, target, mode, minutes, limit, scope=scope, auto=auto)
-                    for (source, target, relative, scope), auto in zip(pairs, options)]
+            jobs = [new_job(relative[-100:], source, target, mode, minutes, limit, scope=scope, auto=auto, google_docs=docs)
+                    for (source, target, relative, scope), auto, docs in zip(pairs, options, doc_modes)]
             previous = self.jobs.copy()
             self.jobs.update({j["id"]: j for j in jobs})
             try:
@@ -1140,7 +1167,7 @@ class Controller:
 
     def build_args(self, j, kind, work_override=None):
         args = [j["mode"], j["source"], j["target"], "--log-level", "INFO", "--stats", "2s", "--stats-one-line"]
-        args += scope_filters(j, bisync=j["mode"] == "bisync")
+        args += scope_filters(j, bisync=j["mode"] == "bisync") + google_transfer_flags(j)
         if j.get("scope") != "files":
             args += ["--create-empty-src-dirs"]
         if j["mode"] in ("sync", "bisync"):
@@ -1185,6 +1212,8 @@ class Controller:
             args += ["--max-depth", "1"] if job.get("scope") == "files" else ["--recursive"]
             if drive:
                 args.append("--drive-skip-shortcuts")
+                if is_link_mode(job):
+                    args += ["--drive-skip-gdocs=false", "--drive-export-formats", "link.html"]
             try:
                 result = json.loads(invoke(args, timeout=300))
             except ValueError as exc:
@@ -1227,6 +1256,53 @@ class Controller:
                         log("Недоступно переименование дубликата Google Drive: " + relative)
                         continue
                     raise ValueError("Google Drive: ошибка проверки или переименования дубликатов.") from None
+
+    def google_link_plan(self, job, paths, log):
+        """Generate a view of native documents, without downloading their content."""
+        if not is_link_mode(job):
+            return None, {}
+        g = next((p for p in paths if
+                  (p[0] == "source" and job["target"].startswith("/")) or
+                  (p[0] == "target" and job["mode"] == "bisync" and job["source"].startswith("/"))), None)
+        if not g:
+            raise ValueError("Режим ссылок требует Google Drive и локальный каталог.")
+        key, cloud, _, _ = g
+        local = job["target"] if key == "source" else job["source"]
+        args = ["lsjson", cloud, "--no-modtime", "--no-mimetype"]
+        args += ["--max-depth", "1"] if job.get("scope") == "files" else ["--recursive"]
+        # The visible-only comparison reliably detects even an ordinary .html or
+        # .xlsx with the same name as a native document; no content is fetched.
+        def listing(extra):
+            if self.cancelled:
+                raise ValueError("Cancelled.")
+            data = json.loads(invoke(args + extra, timeout=300))
+            if not isinstance(data, list):
+                raise ValueError("Invalid cloud listing.")
+            return data
+        full = listing(["--drive-skip-gdocs=false", "--drive-export-formats", "link.html"])
+        visible = listing(["--drive-skip-gdocs=true", "--drive-export-formats", "link.html"])
+        native = native_entries(full, visible)
+        # Keep previous exported Office files (or other configured export formats)
+        # on disk, rather than letting an invisible native file delete/reupload them.
+        exports = native_entries(listing(["--drive-skip-gdocs=false"]), visible)
+        protected = set(job.get("doc_protected", []))
+        for entry in exports:
+            relative = entry["Path"]
+            if in_scope(relative, job):
+                dest = Path(local).joinpath(*relative.split("/"))
+                if dest.exists() or dest.is_symlink():
+                    if not dest.is_dir():
+                        protected.add(relative)
+        # A manual exclusion selected in the normal Office view also excludes
+        # its related native object in the browser-link view.
+        excluded_ids = {e["ID"] for e in exports if not in_scope(e["Path"], job)}
+        native = [e for e in native if e["ID"] not in excluded_ids]
+        if len(protected) > 10000:
+            raise ValueError("Слишком много старых экспортов Google; разделите задание.")
+        job["doc_protected"] = sorted(protected)
+        plan = build_plan(local, native, job)
+        log("Google Документы: ссылки в браузере (" + str(len(plan)) + "), защищено прежних экспортов: " + str(len(protected)))
+        return local, plan
 
     def transfer_attempt(self, j, kind, work, out, structured):
         args = self.build_args(j, kind, work)
@@ -1275,7 +1351,7 @@ class Controller:
         path = log_path(ident)
         actual_resync = kind == "initialize"
         try:
-            with open(path, "w", encoding="utf-8", opener=lambda p, f: os.open(p, f, 0o600)) as out:
+            with open(path, "w", encoding="utf-8", opener=lambda p, f: os.open(p, f, 0o600)) as out, contextlib.ExitStack() as prep:
                 def log(message):
                     out.write(message + "\n")
                     out.flush()
@@ -1285,6 +1361,26 @@ class Controller:
                 drive_paths = self.drive_paths(j)
                 if drive_paths:
                     self.drive_preflight(j, drive_paths, kind == "preview", log)
+                before_protected = list(j.get("doc_protected", []))
+                local_links, link_plan = self.google_link_plan(j, drive_paths, log)
+                if j.get("doc_protected", []) != before_protected:
+                    if kind == "preview":
+                        # Do not change the live filter file/checksum during Dry Run.
+                        j["_preview_filter"] = str(Path(prep.enter_context(tempfile.TemporaryDirectory(dir=DATA))) / "filters.txt")
+                        if j["mode"] == "bisync":
+                            j["initialized"] = False
+                    else:
+                        with self.lock:
+                            current = self.jobs[ident]
+                            current["doc_protected"] = j["doc_protected"][:]
+                            if j["mode"] == "bisync" and j["initialized"]:
+                                actual_resync = True
+                                j["initialized"] = current["initialized"] = False
+                                log("Bisync: автоматическая переинициализация для защиты ранее экспортированных документов.")
+                            self.save()
+                if kind == "preview":
+                    for entry in link_plan.values():
+                        log("План Google-ссылки: " + entry["path"])
                 if j.get("blocked_files"):
                     log("Автоматически пропущены (запрет скачивания): " + ", ".join(j["blocked_files"]))
                 # A dry run never touches the production bisync listing database.
@@ -1293,8 +1389,12 @@ class Controller:
                 # rclone's filter checksum / deletion safety checks.
                 for attempt in range(11):
                     if j["mode"] == "sync":
-                        listing = json.loads(invoke(["size", j["source"], "--json", *scope_filters(j)], timeout=300))
+                        listing = json.loads(invoke(["size", j["source"], "--json", *scope_filters(j), *google_transfer_flags(j)], timeout=300))
                         if not listing.get("count"):
+                            if local_links is not None and link_plan:
+                                log("Обычный источник пуст: зеркалирование пропущено для защиты назначения; обрабатываются только Google-ссылки.")
+                                code = 0
+                                break
                             raise ValueError("Empty source: mirror stopped to protect destination.")
                     with contextlib.ExitStack() as stack:
                         work = None
@@ -1329,6 +1429,11 @@ class Controller:
                         log("Bisync: автоматическая переинициализация с исключениями (без распространения удалений; при совпадении имён выбирается более новая версия).")
                     log("Продолжаем синхронизацию остальных файлов.")
                     code = -1  # a subsequent failure before transfer is not success
+                if code == 0 and not self.cancelled and kind != "preview" and local_links is not None:
+                    links = apply_plan(local_links, link_plan, j, log)
+                    with self.lock:
+                        self.jobs[ident]["doc_links"] = links
+                        self.save()
         except Exception as e:
             code = -1
             with contextlib.suppress(Exception):
@@ -1557,7 +1662,7 @@ class Controller:
                 args = ["lsf", path, "--recursive", "--format", "psti", "--csv", "--separator", ","]
                 if self.lsf_time_format:
                     args += ["--time-format", "max"]
-                args += scope_filters(current)
+                args += scope_filters(current) + google_transfer_flags(current)
                 p = subprocess.Popen(command(args), stdout=out, stderr=err, start_new_session=True)
                 self.poll_process = p
             try:

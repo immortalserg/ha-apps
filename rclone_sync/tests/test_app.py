@@ -759,6 +759,81 @@ class RcloneSyncTests(unittest.TestCase):
         self.assertEqual((self.target/"new.txt").read_text(),"new")
         self.assertEqual(self.run_job(j,"run")["status"],"success",self.c.tail(j["id"]))
 
+    def test_google_docs_settings_and_batch_migrate_safely(self):
+        self.c.add_drive(dict(name="google",token='{"access_token":"fake-access","refresh_token":"fake-refresh"}'))
+        data=dict(name="Docs",mode="bisync",source="google:",target=str(self.target),trigger_mode="schedule")
+        j=self.c.put_job(data)
+        self.assertEqual(j["google_docs"],"export")
+        j.update(previewed=True,initialized=True,enabled=True)
+        changed=self.c.put_job({**data,"id":j["id"],"google_docs":"links"})
+        self.assertFalse(changed["initialized"]);self.assertFalse(changed["enabled"])
+        self.assertIn("--drive-skip-gdocs=true",self.c.build_args(changed,"preview"))
+        self.assertTrue(changed["link_history"])
+        self.c.delete_job(j["id"])
+        batch=self.c.put_jobs_batch(dict(source_root="google:",sources=["google:Docs"],target=str(self.target),mode="copy",google_docs="links"))
+        self.assertEqual(batch[0]["google_docs"],"links")
+        self.c.delete_job(batch[0]["id"])
+        with self.assertRaises(ValueError):
+            self.c.put_job(dict(name="Not Drive",mode="copy",source=str(self.source),target=str(self.target),google_docs="links"))
+
+    def test_google_link_plan_protects_prior_exports_and_regular_copies(self):
+        self.c.add_drive(dict(name="google",token='{"access_token":"fake-access","refresh_token":"fake-refresh"}'))
+        j=self.c.put_job(dict(name="Links",mode="copy",source="google:",target=str(self.target),google_docs="links"))
+        (self.target/"Sheet.xlsx").write_text("previous export")
+        full=[dict(Path="Sheet.link.html",ID="doc",IsDir=False),dict(Path="ordinary.xlsx",ID="bin",IsDir=False)]
+        visible=[full[1]]
+        office=[dict(Path="Sheet.xlsx",ID="doc",IsDir=False),full[1]]
+        with patch.object(self.app,"invoke",side_effect=[json.dumps(full),json.dumps(visible),json.dumps(office)]):
+            local,plan=self.c.google_link_plan(j,self.c.drive_paths(j),lambda _:None)
+        self.assertEqual(local,str(self.target))
+        self.assertEqual(j["doc_protected"],["Sheet.xlsx"])
+        self.assertEqual([p["path"] for p in plan.values()],["Sheet.google.html"])
+        # Real rclone copy with the same filters cannot upload pointers or
+        # overwrite the existing local export; ordinary XLSX is unaffected.
+        self.c.delete_job(j["id"])
+        local_job=self.job("copy")
+        local_job.update(google_docs="links",doc_protected=["Sheet.xlsx"],link_history=True)
+        (self.source/"Sheet.xlsx").write_text("other")
+        (self.source/"ordinary.xlsx").write_text("binary")
+        (self.source/"local.google.html").write_text("pointer")
+        (self.source/"prior.gdsheet").write_text("old pointer")
+        with open(os.devnull,"w") as out:
+            code=self.c.transfer_attempt(local_job,"run",None,out,False)[0]
+        self.assertEqual(code,0)
+        self.assertEqual((self.target/"Sheet.xlsx").read_text(),"previous export")
+        self.assertEqual((self.target/"ordinary.xlsx").read_text(),"binary")
+        self.assertFalse((self.target/"local.google.html").exists())
+        self.assertFalse((self.target/"prior.gdsheet").exists())
+
+    def test_real_bisync_browser_links_are_only_local_projections(self):
+        if "--resync-mode" not in subprocess.run([self.app.RCLONE,"bisync","--help"],capture_output=True,text=True).stdout:
+            self.skipTest("Test requires a recent rclone with --resync-mode")
+        j=self.job("bisync")
+        j.update(google_docs="links",link_history=True)
+        (self.source/"regular.xlsx").write_text("ordinary file")
+        (self.target/"previous.xlsx").write_text("old export")
+        self.c.prepare_markers(j["id"])
+        def plan(job, paths, log):
+            job["doc_protected"]=["previous.xlsx"]
+            return str(self.target),self.app.build_plan(self.target,[dict(Path="Doc.link.html",ID="doc123",IsDir=False)],job)
+        with patch.object(self.c,"google_link_plan",side_effect=plan):
+            result=self.run_job(j,"preview")
+            self.assertEqual(result["status"],"preview_ok",self.c.tail(j["id"]))
+            self.assertFalse((self.target/"Doc.google.html").exists())
+            result=self.run_job(j,"initialize")
+            self.assertEqual(result["status"],"success",self.c.tail(j["id"]))
+            self.assertTrue((self.target/"Doc.google.html").exists())
+            self.assertFalse((self.source/"Doc.google.html").exists())
+            self.assertFalse((self.source/"previous.xlsx").exists())
+            self.assertEqual((self.target/"regular.xlsx").read_text(),"ordinary file")
+            (self.target/"regular.xlsx").write_text("ordinary changed")
+            self.assertEqual(self.run_job(j,"run")["status"],"success",self.c.tail(j["id"]))
+            self.assertEqual((self.source/"regular.xlsx").read_text(),"ordinary changed")
+            self.assertFalse((self.source/"Doc.google.html").exists())
+            (self.target/"Doc.google.html").unlink()
+            self.assertEqual(self.run_job(j,"run")["status"],"success",self.c.tail(j["id"]))
+            self.assertTrue((self.target/"Doc.google.html").exists())
+
     def test_google_monitor_queues_once_and_uses_existing_oauth(self):
         self.c.add_drive(dict(name="google",token='{"access_token":"fake-access","refresh_token":"fake-refresh"}'))
         j = self.c.put_job(dict(name="Drive", mode="bisync", source="google:", target=str(self.target),

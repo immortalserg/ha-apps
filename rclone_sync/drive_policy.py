@@ -41,7 +41,7 @@ def eligible(path, job):
     if not valid_relative(path) or (job.get("scope") == "files" and "/" in path):
         return False
     return not any(path == e or (e.endswith("/") and path.startswith(e))
-                   for e in [*job.get("exclusions", []), *job.get("blocked_files", [])])
+                   for e in [*job.get("exclusions", []), *job.get("blocked_files", []), *job.get("doc_protected", [])])
 
 def duplicate_groups(entries, job):
     """Only unambiguous files; never merge/rename directories or follow shortcuts."""
@@ -109,7 +109,7 @@ def raw_name_taken(token, parent, name, shared_drive=""):
 def rename_group(path, group, token, reserved, job, dry_run, log, shared_drive="", cancelled=lambda:False):
     """Preserve each ID. Native Sheets/Docs retain their native MIME type."""
     folder, virtual = posixpath.split(path)
-    stem, ext = posixpath.splitext(virtual)
+    stem, ext = (virtual[:-10], ".link.html") if virtual.endswith(".link.html") else posixpath.splitext(virtual)
     docs = []
     for entry in group:
         if cancelled():

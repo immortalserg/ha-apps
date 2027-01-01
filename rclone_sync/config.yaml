@@ -1,5 +1,5 @@
 name: Rclone Sync
-version: "0.5.1"
+version: "0.5.2"
 slug: rclone_sync
 description: Manage cloud storage and scheduled file synchronization
 url: https://github.com/immortalserg/ha-apps/tree/main/rclone_sync

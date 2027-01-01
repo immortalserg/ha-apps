@@ -108,6 +108,8 @@ function render(){
   const row=el('article','entry'),top=el('div','top'),text=el('div');text.append(el('div','entry-title',j.name),el('div','entry-meta',modes[j.mode]+(j.scope==='files'?' · Только файлы':j.job_type==='selected'?' · Выбранная папка':j.job_type==='whole'?' · Вся папка':'')+' · '+autoLabel(j)+(j.enabled?' · включено':' · выключено')));top.append(text,el('div','pill'+(['error','cancelled','interrupted'].includes(j.status)?' error':''),statuses[j.status]||j.status));row.append(top);
   const paths=el('div','paths');paths.append(el('span','',j.source),el('span','',(j.mode==='bisync'?'↔':'→')+' '+j.target));row.append(paths);
   row.append(el('div','entry-meta','Последний запуск: '+date(j.last_run)+(j.last_trigger?' · '+triggerLabel(j.last_trigger):'')+(j.enabled&&j.next_run?' · по расписанию: '+date(j.next_run):'')+(j.mode==='bisync'?(j.initialized?' · Bisync готов':' · Требуется инициализация'):'')));
+  if(j.google_docs==='links')row.append(el('div','entry-meta','Google Документы: ссылки в браузере'+(j.doc_links?(' · '+Object.keys(j.doc_links).length):'')));
+  if(j.doc_protected?.length)row.append(el('div','entry-meta','Защищено прежних экспортов: '+j.doc_protected.length));
   if(j.exclusions?.length)row.append(el('div','entry-meta','Исключено: '+j.exclusions.length));
   if(j.blocked_files?.length){
    const details=el('details','limit-options'),summary=el('summary','monitor-warning','Пропущено провайдером: '+j.blocked_files.length);
@@ -227,12 +229,15 @@ function limitHint(prefix){
 }
 function setAuto(prefix,j){
  const f=$(prefix+'-form'),v=j||{};
- f.elements.trigger_mode.value=triggerModeFor(v);
+ f.elements.trigger_mode.value=triggerModeFor(v);f.elements.google_docs.value=v.google_docs||'export';
  f.elements.watch_delay.value=v.watch_delay||10;f.elements.drive_interval.value=v.drive_interval||30;
 }
 function autoUi(prefix){
  const f=$(prefix+'-form'),source=prefix==='batch'?batchRoot:f.elements.source.value.trim(),target=f.elements.target.value.trim();
  const paths=f.elements.mode.value==='bisync'?[source,target]:[source];
+ const isDrive=path=>state.remotes.some(r=>r.type==='drive'&&path.startsWith(r.name+':'));
+ const docAvailable=(isDrive(source)&&target.startsWith('/'))||(f.elements.mode.value==='bisync'&&source.startsWith('/')&&isDrive(target));
+ $(prefix+'-google-docs').hidden=!docAvailable;f.elements.google_docs.disabled=!docAvailable;
  const local=paths.some(p=>p.startsWith('/')),clouds=state.remotes.filter(r=>paths.some(p=>p.startsWith(r.name+':')));
  const direct=r=>r.type==='drive'&&r.watch_drive!==false,drive=clouds.some(direct),others=clouds.filter(r=>!direct(r)),cloud=clouds.length>0;
  const mode=f.elements.trigger_mode.value||'schedule',watch=mode!=='schedule',periodic=mode!=='changes';
@@ -245,7 +250,7 @@ function autoUi(prefix){
  if(watch&&others.length)$(prefix+'-auto-help').textContent+=' Облако: периодическое сравнение метаданных выбранной папки; для больших хранилищ увеличьте интервал.';
 }
 function autoData(f,data){
- data.trigger_mode=f.elements.trigger_mode.value||'schedule';
+ data.trigger_mode=f.elements.trigger_mode.value||'schedule';data.google_docs=f.elements.google_docs.disabled?'export':(f.elements.google_docs.value||'export');
  for(const [key,def,min,max] of [['watch_delay',10,5,300],['drive_interval',30,15,600],['interval',60,5,43200]]){
   const field=f.elements[key],value=field.value,n=Number(value);
   // Hidden fields must not prevent saving, but keep valid prior values for
@@ -390,7 +395,7 @@ $('browse-select').onclick=()=>{
 };
 
 $('config-file').onchange=()=>safe(async()=>{const f=$('config-file').files[0];if(f){if(f.size>900000)throw Error('Файл слишком большой');$('import-form').elements.config.value=await f.text()}});
-for(const [id,path,msg] of [['import-form','import','Конфигурация импортирована.'],['job-form','job','Задание сохранено.']]){$(id).onsubmit=e=>{e.preventDefault();const f=e.currentTarget,submit=f.querySelector('[type=submit]'),data=path==='job'?jobData(f):Object.fromEntries(new FormData(f));if(path==='job'&&editingJob?.initialized&&JSON.stringify([...data.exclusions].sort())!==JSON.stringify([...(editingJob.exclusions||[])].sort())&&!confirm('Изменение исключений требует новой проверки и инициализации Bisync. Автосинхронизация будет приостановлена. Продолжить?'))return;safe(async()=>{submit.disabled=true;try{await post(path,data,msg);f.reset();f.closest('dialog').close()}catch(e){alert(e.message)}finally{submit.disabled=false}})}}
+for(const [id,path,msg] of [['import-form','import','Конфигурация импортирована.'],['job-form','job','Задание сохранено.']]){$(id).onsubmit=e=>{e.preventDefault();const f=e.currentTarget,submit=f.querySelector('[type=submit]'),data=path==='job'?jobData(f):Object.fromEntries(new FormData(f));if(path==='job'&&editingJob?.initialized&&(JSON.stringify([...data.exclusions].sort())!==JSON.stringify([...(editingJob.exclusions||[])].sort())||data.google_docs!==(editingJob.google_docs||'export'))&&!confirm('Изменение исключений или режима Google Документов требует новой проверки и инициализации Bisync. Автосинхронизация будет приостановлена. Продолжить?'))return;safe(async()=>{submit.disabled=true;try{await post(path,data,msg);f.reset();f.closest('dialog').close()}catch(e){alert(e.message)}finally{submit.disabled=false}})}}
 // The configuration wizard uses only the app API, never a desktop executable.
 async function openSetup(remote=null){
  editingRemote=remote;setupKey='';

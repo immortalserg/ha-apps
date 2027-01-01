@@ -119,12 +119,17 @@ test('root job defaults to full tree and exclusion picker saves literal file and
   assert.equal(f.elements.interval.disabled,scheduleHidden);assert.equal(f.elements.watch_delay.disabled,watchHidden);
   const payload=vm.runInContext("jobData($('job-form'))",context);
   assert.equal(payload.trigger_mode,mode);
+  assert.equal(payload.google_docs,'export');
  }
  assert.match(get('job-auto-help').textContent,/локальный диск и Google Drive/);
  f.elements.mode.value='copy';f.elements.mode.onchange();
  assert.match(get('job-auto-help').textContent,/Google Drive. Только источник/);
+ assert.equal(get('job-google-docs').hidden,false);
+ f.elements.google_docs.value='links';assert.equal(vm.runInContext("jobData($('job-form')).google_docs",context),'links');
  f.elements.source.value='/share/GoogleDrive';f.elements.mode.value='copy';f.elements.mode.onchange();
  assert.equal(get('job-drive-interval').hidden,true);
+ assert.equal(get('job-google-docs').hidden,true);
+ assert.equal(vm.runInContext("jobData($('job-form')).google_docs",context),'export');
  vm.runInContext("state.remotes.push({name:'dropbox',type:'dropbox'})",context);
  f.elements.source.value='dropbox:Docs';f.elements.trigger_mode.value='changes';f.elements.mode.onchange();
  assert.equal(get('job-drive-interval').hidden,false);

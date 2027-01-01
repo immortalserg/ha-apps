@@ -95,14 +95,58 @@ def overlaps(a, b):
 def command(args):
     return [RCLONE, "--config", str(CONFIG), *args]
 
+def rclone_error(stderr):
+    """Classify known failures; never return raw provider output or credentials."""
+    message = (stderr or "").casefold()
+    rules = (
+        (("accessnotconfigured", "service_disabled", "servicedisabled",
+          "drive api has not been used", "drive api is disabled", "drive.googleapis.com has not been used"),
+         "Google Drive API отключён (403 / API_DISABLED). Включите Google Drive API в том же проекте Google Cloud, где создан OAuth Client ID."),
+        (("invalid_client", "unauthorized_client", "deleted_client"),
+         "OAuth-клиент отклонён (INVALID_CLIENT). Проверьте Client ID и Client Secret, затем повторно подключите хранилище."),
+        (("invalid_grant", "invalid_token", "token has been expired or revoked",
+          "token expired and refresh token is not set",
+          "token is expired", "invalid credentials", "autherror"),
+         "Ошибка OAuth (TOKEN_INVALID). Откройте «Настроить» и повторите авторизацию; проверьте OAuth-клиент."),
+        (("ratelimitexceeded", "rate_limit_exceeded", "userratelimitexceeded",
+          "quotaexceeded", "resource_exhausted", "too many requests", "error 429", "status code 429"),
+         "Превышен лимит запросов провайдера (RATE_LIMIT). Повторите позже; проверьте квоты API."),
+        (("insufficientpermissions", "insufficientfilepermissions", "insufficient authentication scopes",
+          "access_token_scope_insufficient", "insufficient_scope"),
+         "Недостаточно разрешений (INSUFFICIENT_PERMISSIONS). Проверьте согласие OAuth и доступ к папке; при необходимости повторите авторизацию."),
+        (("directory not found", "object not found", "file not found", "error 404", "status code 404"),
+         "Каталог не найден (NOT_FOUND). Проверьте путь и права аккаунта."),
+        (("x509:", "certificate signed by unknown authority", "tls handshake", "certificate verify failed"),
+         "Ошибка TLS (TLS_ERROR). Проверьте сертификаты сервера, дату и время Home Assistant."),
+        (("no such host", "temporary failure in name resolution", "server misbehaving"),
+         "Ошибка DNS (DNS_ERROR). Проверьте доступ Home Assistant к интернету и DNS."),
+        (("connection refused", "connection reset", "network is unreachable", "no route to host",
+          "i/o timeout", "context deadline exceeded", "client.timeout"),
+         "Ошибка сети (NETWORK_ERROR). Проверьте подключение Home Assistant к облаку."),
+        (("error 401", "status code 401", "401 unauthorized", "401 (unauthorized)"),
+         "Провайдер отклонил авторизацию (401). Повторно подключите хранилище через «Настроить»."),
+        (("error 403", "status code 403", "403 forbidden", "403 (forbidden)", "permission denied", "access denied"),
+         "Доступ запрещён (403 / FORBIDDEN). Проверьте включение API, разрешения аккаунта и выбранную папку."),
+        (("failed to get token", "oauth2: cannot fetch token", "couldn't fetch token"),
+         "Не удалось обновить OAuth-токен (TOKEN_REFRESH). Проверьте сеть и OAuth-клиент; если ошибка сохраняется, повторите авторизацию."),
+        (("didn't find section in config file", "failed to find config section", "invalid character",
+          "failed to parse token", "couldn't find backend"),
+         "Ошибка конфигурации rclone (CONFIG_ERROR). Проверьте настройки хранилища."),
+    )
+    for patterns, hint in rules:
+        if any(pattern in message for pattern in patterns):
+            return hint
+    return "Rclone не смог выполнить запрос (RCLONE_ERROR). Проверьте настройки, права, путь и доступ к интернету."
+
+
 def invoke(args, timeout=30):
-    # Never include config/token output in exception messages.
+    # Only the allowlisted diagnostic is visible in the UI, never raw stderr.
     try:
         p = subprocess.run(command(args), capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
-        raise ValueError("Rclone request timed out.")
+        raise ValueError("Время ожидания rclone истекло (TIMEOUT). Проверьте сеть и повторите проверку.")
     if p.returncode:
-        raise ValueError("Rclone request failed; check the remote, permissions and path.")
+        raise ValueError(rclone_error(p.stderr))
     return p.stdout
 
 def log_path(job_id):

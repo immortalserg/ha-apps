@@ -1,3 +1,9 @@
+# 0.2.4
+
+- Add a read-only storage connection check directly in the web interface.
+- Show actionable Russian diagnostics for disabled cloud APIs, OAuth failures, permissions, quotas, missing paths, DNS, TLS and network issues; never expose raw provider errors or credentials.
+- Distinguish saved configuration from verified file access.
+
 # 0.2.3
 
 - Recover Google Web OAuth when Home Assistant Ingress refuses the cross-site callback with HTTP 401.

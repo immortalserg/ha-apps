@@ -1,7 +1,7 @@
 'use strict';
 const $=id=>document.getElementById(id);
 let state={jobs:[],remotes:[],roots:[],active:null,setup:null}, logId=null, browseField=null, browsePath='', refreshing=false;
-let setupKey='', editingRemote=null, providers=[], setupSubmitting=false, oauthWatch=null;
+let setupKey='', editingRemote=null, providers=[], setupSubmitting=false, oauthWatch=null, checkingRemote=null;
 const REDIRECT_ORIGIN_KEY='rclone-sync.google-oauth-origin';
 function redirectPreference(){try{return localStorage.getItem(REDIRECT_ORIGIN_KEY)||''}catch{return ''}}
 function rememberRedirect(uri){try{localStorage.setItem(REDIRECT_ORIGIN_KEY,new URL(uri).origin)}catch{}}
@@ -23,7 +23,7 @@ function render(){
  $('activity').textContent=state.active?'● Выполняется':setupBusy()?'● Подключение хранилища':'● Готов';
  const r=$('remotes');r.replaceChildren();
  if(!state.remotes.length)r.append(el('div','empty','Нет подключённых хранилищ.'));
- for(const remote of state.remotes){const row=el('div','entry'),top=el('div','top'),text=el('div');text.append(el('div','entry-title',remote.name),el('div','remote-type',remote.type));const actions=el('div','actions');actions.append(btn('Обзор',()=>browse(null,remote.name+':'),'secondary',!!state.active||setupBusy()),btn('Настроить',()=>openSetup(remote),'secondary',!!state.active||setupBusy()),btn('Удалить',async()=>{if(confirm('Удалить настройки хранилища '+remote.name+'? Файлы в облаке не удаляются.'))await post('remove_remote',{name:remote.name},'Хранилище удалено.')},'danger',!!state.active||setupBusy()));top.append(text,actions);row.append(top);r.append(row)}
+ for(const remote of state.remotes){const row=el('div','entry'),top=el('div','top'),text=el('div');text.append(el('div','entry-title',remote.name),el('div','remote-type',remote.type));const actions=el('div','actions');actions.append(btn(checkingRemote===remote.name?'Проверяем…':'Проверить',()=>checkRemote(remote),'secondary',!!state.active||setupBusy()||checkingRemote!==null),btn('Обзор',()=>browse(null,remote.name+':'),'secondary',!!state.active||setupBusy()),btn('Настроить',()=>openSetup(remote),'secondary',!!state.active||setupBusy()),btn('Удалить',async()=>{if(confirm('Удалить настройки хранилища '+remote.name+'? Файлы в облаке не удаляются.'))await post('remove_remote',{name:remote.name},'Хранилище удалено.')},'danger',!!state.active||setupBusy()));top.append(text,actions);row.append(top);r.append(row)}
  const jobs=$('jobs');jobs.replaceChildren();
  if(!state.jobs.length)jobs.append(el('div','empty','Создайте задание и проверьте его в режиме Dry Run.'));
  for(const j of state.jobs){
@@ -50,8 +50,17 @@ async function openLog(j){logId=j.id;$('log-title').textContent='Журнал: '
 async function updateLog(){const data=await api('log?id='+encodeURIComponent(logId));const p=$('log-content');if(p.textContent!==data.text){p.textContent=data.text||'Журнал пока пуст.';p.scrollTop=p.scrollHeight}}
 function openJob(j){const f=$('job-form');f.reset();$('job-title').textContent=j?'Изменить задание':'Новое задание';if(j)for(const k of ['id','name','mode','source','target','interval','max_delete'])f.elements[k].value=j[k];modeHint();$('job-dialog').showModal()}
 function modeHint(){const v=$('job-form').elements.mode.value;$('mode-hint').textContent=v==='copy'?'Копирует новые и изменённые файлы. Лишние файлы назначения сохраняются.':v==='sync'?'Назначение становится зеркалом источника: лишние файлы могут удаляться. Пустой источник блокируется.':'Изменения распространяются в обе стороны. Перед первым запуском используйте кнопку «Подготовить маркеры» для создания RCLONE_TEST в обоих каталогах. После ошибки расписание выключается.'}
+async function checkRemote(remote){
+ if(checkingRemote!==null)return;
+ checkingRemote=remote.name;render();notice('Проверяем доступ к '+remote.name+'…');
+ try{
+  await api('dirs?path='+encodeURIComponent(remote.name+':'));
+  notice(remote.name+': доступ к корневому каталогу подтверждён.');
+ }catch(e){notice(remote.name+': '+e.message,true)}
+ finally{checkingRemote=null;render()}
+}
 async function browse(field,value){browseField=field;const roots=[...state.roots,...state.remotes.map(r=>r.name+':')];const select=$('browse-root');select.replaceChildren(...roots.map(r=>{const o=el('option','',r);o.value=r;return o}));let p=value||roots[0];if(!p)throw Error('Нет доступных каталогов.');select.value=roots.find(r=>p===r||p.startsWith(r.endsWith(':')?r:r+'/'))||roots[0];$('browse-select').hidden=!field;$('browse-dialog').showModal();await loadDirs(p)}
-async function loadDirs(path){$('browse-path').value=path;$('browse-list').replaceChildren(el('div','empty','Загрузка…'));$('browse-select').disabled=true;$('mkdir-submit').disabled=true;try{const d=await api('dirs?path='+encodeURIComponent(path));browsePath=d.path;$('browse-path').value=d.path;const list=$('browse-list');list.replaceChildren();if(!d.dirs.length)list.append(el('div','empty','Нет подкаталогов.'));for(const n of d.dirs){list.append(btn('📁 '+n,()=>loadDirs(d.path+(d.path.endsWith(':')||d.path.endsWith('/')?'':'/')+n),'secondary'))}if(d.truncated)list.append(el('div','empty','Показаны первые 2000 каталогов.'));$('browse-select').disabled=false;$('mkdir-submit').disabled=false}catch(e){$('browse-list').replaceChildren(el('div','empty',e.message));throw e}}
+async function loadDirs(path){browsePath='';$('browse-path').value=path;$('browse-list').replaceChildren(el('div','empty','Загрузка…'));$('browse-select').disabled=true;$('mkdir-submit').disabled=true;try{const d=await api('dirs?path='+encodeURIComponent(path));browsePath=d.path;$('browse-path').value=d.path;const list=$('browse-list');list.replaceChildren();if(!d.dirs.length)list.append(el('div','empty','Нет подкаталогов.'));for(const n of d.dirs){list.append(btn('📁 '+n,()=>loadDirs(d.path+(d.path.endsWith(':')||d.path.endsWith('/')?'':'/')+n),'secondary'))}if(d.truncated)list.append(el('div','empty','Показаны первые 2000 каталогов.'));$('browse-select').disabled=false;$('mkdir-submit').disabled=false}catch(e){$('browse-list').replaceChildren(el('div','empty',e.message));throw e}}
 $('drive-open').onclick=()=>safe(()=>openSetup());
 $('local-open').onclick=()=>safe(()=>browse(null,state.roots[0]));
 $('import-open').onclick=()=>{$('import-form').reset();$('import-dialog').showModal()};
@@ -62,7 +71,7 @@ document.querySelectorAll('.close').forEach(b=>b.onclick=()=>b.closest('dialog')
 document.querySelectorAll('.browse').forEach(b=>b.onclick=()=>safe(()=>browse(b.dataset.field,$('job-form').elements[b.dataset.field].value)));
 $('browse-root').onchange=()=>safe(()=>loadDirs($('browse-root').value));
 $('browse-go').onclick=()=>safe(()=>loadDirs($('browse-path').value));
-$('browse-up').onclick=()=>safe(()=>{let base=$('browse-root').value;if(browsePath===base)return;let p=browsePath.lastIndexOf('/');let parent=p<0?base:browsePath.slice(0,p);if(!parent.startsWith(base))parent=base;return loadDirs(parent)});
+$('browse-up').onclick=()=>safe(()=>{let base=$('browse-root').value;if(!browsePath)return loadDirs(base);if(browsePath===base)return;let p=browsePath.lastIndexOf('/');let parent=p<0?base:browsePath.slice(0,p);if(!parent.startsWith(base))parent=base;return loadDirs(parent)});
 $('browse-select').onclick=()=>{if(browseField)$('job-form').elements[browseField].value=browsePath;$('browse-dialog').close()};
 
 $('config-file').onchange=()=>safe(async()=>{const f=$('config-file').files[0];if(f){if(f.size>900000)throw Error('Файл слишком большой');$('import-form').elements.config.value=await f.text()}});
@@ -144,7 +153,7 @@ function renderSetup(s){
  const target=$('setup-stage');target.hidden=false;target.replaceChildren();
  if(s.error)target.append(el('div','notice error',s.error));
  if(['working','exchanging','cancelling'].includes(s.phase)){target.append(el('p','muted',s.phase==='cancelling'?'Отмена…':'Rclone выполняет подключение…'));return;}
- if(s.phase==='done'){target.append(el('p','hint','Хранилище успешно подключено.'),btn('Готово',()=>{$('drive-dialog').close()},'primary'));return;}
+ if(s.phase==='done'){target.append(el('p','hint','Настройки хранилища сохранены. Нажмите «Проверить» в списке хранилищ, чтобы подтвердить доступ к файлам.'),btn('Готово',()=>{$('drive-dialog').close()},'primary'));return;}
  if(s.phase==='error'){target.append(btn('Закрыть',()=>{$('drive-dialog').close()},'secondary'));return;}
  if(s.phase==='question'){
   const q=s.question,f=el('form');const label=el('label','',q.name);

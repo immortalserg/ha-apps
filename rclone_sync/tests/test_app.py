@@ -79,6 +79,48 @@ class RcloneSyncTests(unittest.TestCase):
         self.assertEqual(self.c.list_dirs("local-test:")["dirs"],["testdir"])
         with self.assertRaises(ValueError):
             self.c.import_config("[local-test]\ntype = alias\nremote = /\n")
+    def test_rclone_diagnostics_are_actionable_and_do_not_leak_secrets(self):
+        cases = [
+            ("googleapi: Error 403: Google Drive API has not been used in project before or it is disabled, accessNotConfigured", "API_DISABLED"),
+            ('googleapi: Error 403: API disabled, reason: SERVICE_DISABLED', "API_DISABLED"),
+            ('oauth2: cannot fetch token: 400 Bad Request Response: {"error":"invalid_grant"}', "TOKEN_INVALID"),
+            ('oauth2: cannot fetch token: {"error":"invalid_client"}', "INVALID_CLIENT"),
+            ('googleapi: Error 403: Insufficient Permission, insufficientPermissions', "INSUFFICIENT_PERMISSIONS"),
+            ('googleapi: Error 403: userRateLimitExceeded', "RATE_LIMIT"),
+            ('googleapi: Error 403: Forbidden', "FORBIDDEN"),
+            ('googleapi: Error 401: Unauthorized', "401"),
+            ('directory not found', "NOT_FOUND"),
+            ('Get "https://example.net": dial tcp: lookup example.net: no such host', "DNS_ERROR"),
+            ('tls: x509: certificate signed by unknown authority', "TLS_ERROR"),
+            ('connect: connection refused', "NETWORK_ERROR"),
+            ('oauth2: cannot fetch token', "TOKEN_REFRESH"),
+            ('arbitrary remote diagnostic', "RCLONE_ERROR"),
+        ]
+        for error, code in cases:
+            with self.subTest(code=code):
+                stdout = "private stdout"
+                stderr = error + " access_token=PRIVATE_TOKEN client_secret=PRIVATE_SECRET"
+                result = subprocess.CompletedProcess([], 1, stdout, stderr)
+                with patch.object(self.app.subprocess, "run", return_value=result):
+                    with self.assertRaises(ValueError) as e:
+                        self.app.invoke(["lsf", "google:"])
+                self.assertIn(code, str(e.exception))
+                self.assertNotIn("PRIVATE", str(e.exception))
+                self.assertNotIn(stdout, str(e.exception))
+        with patch.object(self.app.subprocess, "run", side_effect=subprocess.TimeoutExpired("rclone", 30)):
+            with self.assertRaisesRegex(ValueError, "TIMEOUT"):
+                self.app.invoke(["lsf", "google:"])
+
+    def test_drive_browser_diagnostic_keeps_saved_configuration(self):
+        self.c.add_drive(dict(name="google",token='{"access_token":"secret","refresh_token":"refresh"}'))
+        result = subprocess.CompletedProcess([], 1, "", "googleapi: Error 403: accessNotConfigured, secret")
+        with patch.object(self.app.subprocess, "run", return_value=result):
+            with self.assertRaisesRegex(ValueError, "API_DISABLED") as e:
+                self.c.list_dirs("google:")
+        self.assertNotIn("secret", str(e.exception))
+        self.assertEqual(self.c.remotes(), [dict(name="google",type="drive")])
+        self.assertIn("secret",self.app.config()["google"]["token"])
+
     def test_drive_token_not_exposed(self):
         self.c.add_drive(dict(name="google",token='{"access_token":"secret","refresh_token":"refresh"}'))
         self.assertEqual(self.c.remotes(),[dict(name="google",type="drive")])

@@ -563,8 +563,9 @@ class RcloneSyncTests(unittest.TestCase):
         self.assertTrue(j["watch_local"]);self.assertFalse(j["watch_drive"]);self.assertTrue(j["periodic"])
         self.c.delete_job(j["id"])
         self.c.import_config("[alias]\ntype = alias\nremote = "+str(self.source)+"\n")
-        with self.assertRaises(ValueError):
-            self.c.put_job(dict(name="Unsupported",mode="copy",source="alias:",target=str(self.target),trigger_mode="changes"))
+        j=self.c.put_job(dict(name="Cloud",mode="copy",source="alias:",target=str(self.target),trigger_mode="changes"))
+        self.assertTrue(j["watch_remote"]);self.assertFalse(j["watch_local"]);self.assertFalse(j["watch_drive"]);self.assertFalse(j["periodic"])
+        self.c.delete_job(j["id"])
         (self.source/"A").mkdir()
         for trigger, local, periodic in (("changes",True,False),("schedule",False,True),("both",True,True)):
             batch=self.c.put_jobs_batch(dict(source_root=str(self.root),sources=[str(self.source/"A")],target=str(self.target),mode="bisync",trigger_mode=trigger))
@@ -639,6 +640,53 @@ class RcloneSyncTests(unittest.TestCase):
             self.assertFalse(self.c.pending)
         finally:
             self.c.stop_event.set();t.join(4);self.wait()
+
+    def test_remote_metadata_poll_and_real_copy(self):
+        self.c.import_config("[other]\ntype = alias\nremote = "+str(self.source)+"\n")
+        (self.source/"include.txt").write_text("one")
+        (self.source/"omit").mkdir()
+        j=self.c.put_job(dict(name="Cloud",mode="copy",source="other:",target=str(self.target),
+            trigger_mode="changes",exclusions=["omit/"]))
+        self.assertTrue(j["watch_remote"])
+        self.assertEqual(self.run_job(j,"preview")["status"],"preview_ok")
+        self.c.schedule(j["id"],True)
+        before=self.c.remote_scan(dict(j),"other:")
+        self.assertIsNotNone(before)
+        (self.source/"omit"/"ignored").write_text("excluded")
+        self.assertEqual(self.c.remote_scan(dict(j),"other:"),before)
+        self.c.get(j["id"]).update(watch_delay=.1,drive_interval=.1)
+        t=threading.Thread(target=self.c.loop,daemon=True);t.start()
+        def until(predicate):
+            end=time.time()+20
+            while not predicate() and time.time()<end:
+                time.sleep(.05)
+            self.assertTrue(predicate(),self.c.tail(j["id"]))
+        try:
+            until(lambda: (self.target/"include.txt").exists() and self.c.get(j["id"])["status"]=="success")
+            (self.source/"include.txt").write_text("updated-file")
+            (self.source/"new.txt").write_text("new")
+            until(lambda: (self.target/"new.txt").exists() and (self.target/"include.txt").read_text()=="updated-file"
+                  and self.c.get(j["id"])["status"]=="success")
+            self.assertEqual(self.c.get(j["id"])["last_trigger"],"remote")
+            self.assertIsNone(self.c.get(j["id"])["next_run"])
+            self.assertFalse((self.target/"omit"/"ignored").exists())
+            self.c.schedule(j["id"],False)
+            (self.source/"disabled.txt").touch()
+            time.sleep(2.2)
+            self.assertFalse((self.target/"disabled.txt").exists())
+        finally:
+            self.c.stop_event.set();self.c.stop();t.join(4);self.wait()
+
+    def test_popular_oauth_quick_start_uses_default_options(self):
+        for backend in ("onedrive","dropbox","box","pcloud","yandex"):
+            for advanced in (False,True):
+                with patch.object(self.c.setup,"_launch") as launch:
+                    state=self.c.setup.begin(dict(name="remote",backend=backend,advanced=advanced,
+                                                 client_id="not-google",client_secret="not-google"))
+                    args=launch.call_args.args[0]
+                    self.assertEqual("--all" in args,advanced)
+                    self.assertFalse(any("not-google" in arg for arg in args))
+                    self.c.setup.cancel(state["id"])
 
     def test_google_monitor_queues_once_and_uses_existing_oauth(self):
         self.c.add_drive(dict(name="google",token='{"access_token":"fake-access","refresh_token":"fake-refresh"}'))

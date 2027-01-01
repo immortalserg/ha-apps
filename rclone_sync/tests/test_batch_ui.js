@@ -125,6 +125,12 @@ test('root job defaults to full tree and exclusion picker saves literal file and
  assert.match(get('job-auto-help').textContent,/Google Drive. Только источник/);
  f.elements.source.value='/share/GoogleDrive';f.elements.mode.value='copy';f.elements.mode.onchange();
  assert.equal(get('job-drive-interval').hidden,true);
+ vm.runInContext("state.remotes.push({name:'dropbox',type:'dropbox'})",context);
+ f.elements.source.value='dropbox:Docs';f.elements.trigger_mode.value='changes';f.elements.mode.onchange();
+ assert.equal(get('job-drive-interval').hidden,false);
+ assert.match(get('job-auto-help').textContent,/dropbox.*метаданных/);
+ assert.equal(vm.runInContext("triggerModeFor({watch_remote:true,periodic:false})",context),'changes');
+ assert.match(vm.runInContext("logWarnings('ERROR cannotDownloadAbusiveFile; Duplicate object found').join(' ')",context),/подозрительного файла.*дубликаты/);
 });
 
 test('job cards expose one state-dependent action, journal and additional actions',async()=>{

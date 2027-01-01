@@ -39,7 +39,7 @@ async function toggleSchedule(j){
  await post('schedule',{id:j.id,enabled:!j.enabled},j.enabled?'Автоматическая синхронизация выключена.':'Автоматическая синхронизация включена.');
 }
 function triggerModeFor(j){
- const watch=!!(j?.watch_local||j?.watch_drive),schedule=j?.periodic!==false;
+ const watch=!!(j?.watch_local||j?.watch_drive||j?.watch_remote),schedule=j?.periodic!==false;
  return watch?(schedule?'both':'changes'):'schedule'
 }
 function autoLabel(j){
@@ -48,7 +48,7 @@ function autoLabel(j){
  if(mode==='both')return 'По изменениям + каждые '+j.interval+' мин';
  return 'По времени · каждые '+j.interval+' мин'
 }
-function triggerLabel(v){return (v||'').split('+').map(x=>({local:'локальные изменения',drive:'Google Drive',schedule:'расписание',manual:'вручную'})[x]||'').filter(Boolean).join(' + ')}
+function triggerLabel(v){return (v||'').split('+').map(x=>({local:'локальные изменения',drive:'Google Drive',remote:'облачные изменения',schedule:'расписание',manual:'вручную'})[x]||'').filter(Boolean).join(' + ')}
 function primaryJob(j){
  const busy=busyJobs();
  if(state.active===j.id)return btn('Остановить',()=>post('stop',{},'Остановка…'),'danger');
@@ -132,7 +132,15 @@ async function run(j,kind){
  }finally{pendingJob=null;render()}
 }
 async function openLog(j){logId=j.id;$('log-title').textContent='Журнал: '+j.name;$('log-panel').hidden=false;await updateLog();$('log-panel').scrollIntoView({behavior:'smooth'})}
-async function updateLog(){const data=await api('log?id='+encodeURIComponent(logId));const p=$('log-content');if(p.textContent!==data.text){p.textContent=data.text||'Журнал пока пуст.';p.scrollTop=p.scrollHeight}}
+function logWarnings(log){
+ const messages=[];
+ if(/cannotDownloadAbusiveFile|identified as malware or spam/i.test(log))messages.push('Google Drive заблокировал скачивание подозрительного файла. Найдите его имя в журнале, проверьте файл в Google Drive или исключите его из задания. Защита Google не обходится. Для Bisync повторите проверку и первый запуск.');
+ if(/Duplicate object found/i.test(log))messages.push('В хранилище есть объекты с одинаковым именем и путём. Rclone игнорирует дубликаты. Проверьте их в облаке, при необходимости переименуйте вручную; приложение ничего не удаляет автоматически.');
+ return messages;
+}
+async function updateLog(){const data=await api('log?id='+encodeURIComponent(logId));const p=$('log-content');if(p.textContent!==data.text){p.textContent=data.text||'Журнал пока пуст.';p.scrollTop=p.scrollHeight}
+ const warnings=logWarnings(data.text||''),note=$('log-warning');note.hidden=!warnings.length;note.textContent=warnings.join('\n\n');
+}
 function exclusionLines(value){return [...new Set(String(value||'').split(/\r?\n/).filter(p=>p.length))]}
 function exclusionSummary(){
  const f=$('job-form'),count=exclusionLines(f.elements.exclude_paths.value).length;
@@ -220,14 +228,16 @@ function setAuto(prefix,j){
 function autoUi(prefix){
  const f=$(prefix+'-form'),source=prefix==='batch'?batchRoot:f.elements.source.value.trim(),target=f.elements.target.value.trim();
  const paths=f.elements.mode.value==='bisync'?[source,target]:[source];
- const local=paths.some(p=>p.startsWith('/')),drive=paths.some(p=>state.remotes.some(r=>r.type==='drive'&&r.watch_drive!==false&&p.startsWith(r.name+':')));
+ const local=paths.some(p=>p.startsWith('/')),clouds=state.remotes.filter(r=>paths.some(p=>p.startsWith(r.name+':')));
+ const direct=r=>r.type==='drive'&&r.watch_drive!==false,drive=clouds.some(direct),others=clouds.filter(r=>!direct(r)),cloud=clouds.length>0;
  const mode=f.elements.trigger_mode.value||'schedule',watch=mode!=='schedule',periodic=mode!=='changes';
  $(prefix+'-watch-options').hidden=!watch;
- $(prefix+'-drive-interval').hidden=!drive;
+ $(prefix+'-drive-interval').hidden=!cloud;
  $(prefix+'-schedule-interval').hidden=!periodic;
- f.elements.watch_delay.disabled=!watch;f.elements.drive_interval.disabled=!watch||!drive;f.elements.interval.disabled=!periodic;
- const sides=[];if(local)sides.push('локальный диск');if(drive)sides.push('Google Drive');
- $(prefix+'-auto-help').textContent=sides.length?'Отслеживание: '+sides.join(' и ')+'.'+(f.elements.mode.value==='bisync'?'':' Только источник.'):'Для отслеживания выберите локальный источник или Google Drive; в Bisync можно отслеживать обе стороны.';
+ f.elements.watch_delay.disabled=!watch;f.elements.drive_interval.disabled=!watch||!cloud;f.elements.interval.disabled=!periodic;
+ const sides=[];if(local)sides.push('локальный диск');if(drive)sides.push('Google Drive');if(others.length)sides.push(others.map(r=>r.name).join(', '));
+ $(prefix+'-auto-help').textContent=sides.length?'Отслеживание: '+sides.join(' и ')+'.'+(f.elements.mode.value==='bisync'?'':' Только источник.'):'Для отслеживания выберите локальный или облачный источник; в Bisync доступны обе стороны.';
+ if(watch&&others.length)$(prefix+'-auto-help').textContent+=' Облако: периодическое сравнение метаданных выбранной папки; для больших хранилищ увеличьте интервал.';
 }
 function autoData(f,data){
  data.trigger_mode=f.elements.trigger_mode.value||'schedule';
@@ -383,8 +393,8 @@ async function openSetup(remote=null){
  const form=$('drive-form');form.reset();form.hidden=false;$('setup-stage').hidden=true;
  $('setup-title').textContent=remote?'Настройки: '+remote.name:'Подключить хранилище';
  if(!providers.length)providers=await api('providers');
- const priority=['drive','onedrive','dropbox','s3','webdav','sftp','ftp','b2','mega','pcloud','box'];
- const pretty={drive:'Google Drive',onedrive:'Microsoft OneDrive',dropbox:'Dropbox',s3:'S3 / совместимые хранилища',webdav:'WebDAV',sftp:'SFTP',ftp:'FTP',b2:'Backblaze B2',mega:'MEGA',pcloud:'pCloud',box:'Box'};
+ const priority=['drive','onedrive','dropbox','yandex','icloud','iclouddrive','pcloud','box','mega','webdav','s3','b2','azureblob','gcs','sftp','smb','ftp','jottacloud','hidrive','protondrive'];
+ const pretty={drive:'Google Drive',onedrive:'Microsoft OneDrive',dropbox:'Dropbox',s3:'S3 / совместимые хранилища',webdav:'WebDAV',sftp:'SFTP',ftp:'FTP',b2:'Backblaze B2',mega:'MEGA',pcloud:'pCloud',box:'Box',yandex:'Яндекс Диск',icloud:'iCloud Drive',iclouddrive:'iCloud Drive',azureblob:'Azure Blob Storage',gcs:'Google Cloud Storage',smb:'SMB / Samba',protondrive:'Proton Drive',hidrive:'HiDrive',jottacloud:'Jottacloud'};
  const options=[...providers].sort((a,b)=>(priority.includes(a.name)?priority.indexOf(a.name):100)-(priority.includes(b.name)?priority.indexOf(b.name):100)||a.name.localeCompare(b.name));
  form.elements.backend.replaceChildren(...options.map(p=>{const o=el('option','',pretty[p.name]||p.description+' ('+p.name+')');o.value=p.name;return o}));
  form.elements.backend.value=remote?remote.type:'drive';
@@ -396,6 +406,22 @@ async function openSetup(remote=null){
 function updateMethod(){
  const f=$('drive-form'),google=f.elements.backend.value==='drive',web=google&&f.elements.method.value==='web';
  $('google-settings').hidden=!google;
+ const backend=f.elements.backend.value;
+ const hints={
+  onedrive:'Вход через аккаунт Microsoft. Для рабочих и учебных аккаунтов может потребоваться разрешение администратора.',
+  dropbox:'Войдите в Dropbox и разрешите доступ. При необходимости собственный OAuth-клиент можно указать в расширенных настройках.',
+  box:'Вход через Box. Организация может ограничивать сторонние приложения.',
+  pcloud:'Вход в pCloud через браузер. Учтите регион аккаунта и адрес сервера, если мастер спросит.',
+  yandex:'Вход через Яндекс ID и разрешение доступа к Диску.',
+  iclouddrive:'Понадобятся Apple ID, пароль и двухфакторное подтверждение. Возможна повторная авторизация.',
+  icloud:'Понадобятся Apple ID, пароль и двухфакторное подтверждение. Возможна повторная авторизация.',
+  webdav:'Для Nextcloud и других WebDAV-серверов: URL WebDAV, логин и пароль приложения, если требуется.',
+  s3:'Выберите совместимый сервис, регион и endpoint, затем укажите ключи доступа (или поддерживаемый способ авторизации).',
+  sftp:'Адрес SSH-сервера, имя пользователя и способ аутентификации. Проверьте ключ сервера.',
+  smb:'Адрес SMB-сервера, имя пользователя и пароль. Выберите общую папку после подключения.'
+ };
+ const providerHint=$('provider-hint');providerHint.hidden=google;providerHint.textContent=hints[backend]||'Мастер задаст необходимые параметры подключения. Все шаги выполняются в веб-интерфейсе.';
+
  $('redirect-label').hidden=!web;
  $('advanced-label').hidden=web;
  $('setup-method-hint').textContent=web?'Создайте OAuth-клиент типа Web application в Google Cloud, добавьте указанный Redirect URI и введите его ID и Secret. Для HTTPS-адреса HA возврат выполняется автоматически.':'Создайте в Google Cloud OAuth-клиент типа Desktop app. Нужен Client ID и Secret: общий клиент rclone выводится из эксплуатации. Затем войдите в Google и перенесите адрес возврата. Терминал не нужен.';

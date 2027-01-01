@@ -1,3 +1,4 @@
+import io
 import os
 import sys
 import tempfile
@@ -9,6 +10,19 @@ sys.path.insert(0, str(Path(__file__).parents[1]))
 import auto_sync as auto
 
 class DetectorTests(unittest.TestCase):
+    def test_cloud_fingerprint_order_changes_and_marker(self):
+        def fp(s):
+            return auto.remote_fingerprint(io.StringIO(s), True)
+        a='"file, name",12,2027-01-01T10:00:00,id-1\nsub/,-1,time,id-dir\n'
+        b='sub/,-1,different,id-dir\n"file, name",12,2027-01-01T10:00:00,id-1\nRCLONE_TEST,0,now,marker\n'
+        self.assertEqual(fp(a),fp(b))
+        self.assertNotEqual(fp(a),fp(a.replace(",12,",",13,")))
+        self.assertNotEqual(fp(a),fp(a.replace("id-1","id-2")))
+        self.assertNotEqual(fp(a),fp(a+'other,1,now,id-3\n'))
+        self.assertNotEqual(fp(a),fp(''))
+        with self.assertRaises(ValueError):
+            fp('invalid\n')
+
     def test_native_inotify_close_write_and_nested_scope(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)

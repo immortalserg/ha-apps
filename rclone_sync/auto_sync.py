@@ -1,4 +1,5 @@
 """Read-only change detectors. Transfers remain exclusively in the controller."""
+import csv
 import ctypes
 import hashlib
 import json
@@ -25,6 +26,25 @@ IGNORED = 0x00008000
 ISDIR = 0x40000000
 MASK = CLOSE_WRITE | ATTRIB | MOVED_FROM | MOVED_TO | CREATE | DELETE | DELETE_SELF | MOVE_SELF
 EVENT = struct.Struct("iIII")
+
+def remote_fingerprint(stream, ignore_marker=False):
+    """Order-independent digest of listing metadata, without downloading files."""
+    total = count = 0
+    try:
+        # rclone's CSV writer quotes paths which contain separators or newlines.
+        for row in csv.reader(stream, strict=True):
+            if len(row) != 4 or not row[0]:
+                raise ValueError("Invalid cloud listing.")
+            path, size, modified, ident = row
+            if ignore_marker and path == "RCLONE_TEST":
+                continue
+            record = [path] if path.endswith("/") else [path, size, modified, ident]
+            total = (total + int.from_bytes(hashlib.sha256(
+                json.dumps(record, ensure_ascii=False, separators=(",", ":")).encode()).digest(), "big")) % (1 << 256)
+            count += 1
+    except csv.Error:
+        raise ValueError("Invalid cloud listing.") from None
+    return count, total
 
 def check_root(root):
     # A configured local root is canonical; don't follow a substituted symlink.

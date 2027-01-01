@@ -1,3 +1,9 @@
+# 0.5.0
+
+- Enable change-triggered synchronization for other configured rclone remotes by polling filtered listing metadata, with retry, startup reconciliation and preemption for interactive actions or transfers. Retain the specialized Google Drive Changes API.
+- Simplify the initial OAuth wizard for OneDrive, Dropbox, Box, pCloud and Yandex Disk; highlight additional common storage types and connection hints.
+- Explain Google Drive blocked downloads and duplicate objects in the job journal; do not bypass provider protection or automatically remove duplicates.
+
 # 0.4.1
 
 - Add a dedicated app icon, store logo and matching web interface/favicon.

@@ -21,7 +21,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit, parse_qs, urlencode
 
-from auto_sync import make_local_watch, drive_changes, DriveError
+from auto_sync import make_local_watch, drive_changes, DriveError, remote_fingerprint
 
 DATA = Path(os.environ.get("RCLONE_SYNC_DATA", "/data"))
 ROOTS = [Path(p).resolve() for p in os.environ.get("RCLONE_SYNC_ROOTS", "/share:/media").split(":")]
@@ -33,6 +33,7 @@ ALLOWED = os.environ.get("RCLONE_SYNC_INGRESS_IP", "172.30.32.2")
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,62}\Z")
 ID = re.compile(r"[a-f0-9]{32}\Z")
 MODES = {"copy", "sync", "bisync"}
+QUICK_OAUTH = {"onedrive", "dropbox", "box", "pcloud", "yandex"}
 # Terminal control sequences are not meaningful in a plain-text web journal.
 ANSI_CSI = re.compile(r"(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]")
 ANSI_OSC = re.compile(r"(?:\x1b\]|\x9d)[^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c)")
@@ -116,7 +117,7 @@ def job_options(data):
         raise ValueError("Interval: 5–43200 minutes. Deletion limit: 1–100.")
     return mode, minutes, limit
 
-AUTO_DEFAULTS = dict(watch_local=False, watch_drive=False, watch_delay=10, drive_interval=30, periodic=True)
+AUTO_DEFAULTS = dict(watch_local=False, watch_drive=False, watch_remote=False, watch_delay=10, drive_interval=30, periodic=True)
 
 def monitored_paths(job):
     # Copy/Sync are one-way: destination edits must not trigger overwrites.
@@ -126,24 +127,30 @@ def drive_remotes(job, c):
     names = {path.partition(":")[0] for path in monitored_paths(job) if not path.startswith("/")}
     return sorted(n for n in names if n in c and c[n].get("type") == "drive" and c[n].get("token"))
 
+def remote_poll_paths(job, c):
+    direct = set(drive_remotes(job, c))
+    return sorted({p for p in monitored_paths(job) if not p.startswith("/")
+                   and p.partition(":")[0] in c and p.partition(":")[0] not in direct})
+
 def auto_options(data, old, source, target, mode, c):
     opts = {}
     job = dict(source=source, target=target, mode=mode)
     local = any(p.startswith("/") for p in monitored_paths(job))
     drive = bool(drive_remotes(job, c))
+    remote = bool(remote_poll_paths(job, c))
     if "trigger_mode" in data:
         trigger = data["trigger_mode"]
         if trigger not in ("changes", "schedule", "both"):
             raise ValueError("Выберите способ запуска: по изменениям, по времени или оба.")
         watch = trigger != "schedule"
-        if watch and not (local or drive):
+        if watch and not (local or drive or remote):
             raise ValueError("Отслеживание изменений недоступно для выбранного источника. Выберите запуск по времени.")
         # One explicit choice controls all available detectors. The server,
         # not UI-provided booleans, determines which sides can be watched.
-        opts.update(watch_local=watch and local, watch_drive=watch and drive, periodic=trigger != "changes")
+        opts.update(watch_local=watch and local, watch_drive=watch and drive, watch_remote=watch and remote, periodic=trigger != "changes")
     else:
         # Legacy API and saved settings remain compatible.
-        for key in ("watch_local", "watch_drive", "periodic"):
+        for key in ("watch_local", "watch_drive", "watch_remote", "periodic"):
             value = data.get(key, (old or {}).get(key, AUTO_DEFAULTS[key]))
             if not isinstance(value, bool):
                 raise ValueError("Некорректные настройки автосинхронизации.")
@@ -154,13 +161,15 @@ def auto_options(data, old, source, target, mode, c):
         except (ValueError, TypeError):
             raise ValueError("Некорректный интервал отслеживания.")
         if not lo <= value <= hi:
-            raise ValueError("Задержка: 5–300 с. Проверка Google Drive: 15–600 с.")
+            raise ValueError("Задержка: 5–300 с. Проверка облака: 15–600 с.")
         opts[key] = value
     if opts["watch_local"] and not local:
         raise ValueError("Для отслеживания локальных изменений выберите локальный источник или Bisync с локальным каталогом.")
     if opts["watch_drive"] and not drive:
         raise ValueError("Отслеживание облачных изменений доступно для Google Drive с OAuth на стороне источника или в Bisync.")
-    if not any(opts[k] for k in ("watch_local", "watch_drive", "periodic")):
+    if opts["watch_remote"] and not remote:
+        raise ValueError("Выберите облачное хранилище для отслеживания метаданных.")
+    if not any(opts[k] for k in ("watch_local", "watch_drive", "watch_remote", "periodic")):
         raise ValueError("Выберите хотя бы один способ автоматического запуска.")
     return opts
 
@@ -247,6 +256,8 @@ def rclone_error(stderr):
     """Classify known failures; never return raw provider output or credentials."""
     message = (stderr or "").casefold()
     rules = (
+        (("cannotdownloadabusivefile", "identified as malware or spam"),
+         "Google Drive заблокировал подозрительный файл (403 / ABUSIVE_FILE). Проверьте его или исключите из задания; защита Google не обходится."),
         (("accessnotconfigured", "service_disabled", "servicedisabled",
           "drive api has not been used", "drive api is disabled", "drive.googleapis.com has not been used"),
          "Google Drive API отключён (403 / API_DISABLED). Включите Google Drive API в том же проекте Google Cloud, где создан OAuth Client ID."),
@@ -470,9 +481,9 @@ class ConnectionWizard:
                         if v: args.append(k + "=" + v)
             else:
                 args = ["config", "create", name, backend, "--non-interactive"]
-                if backend != "drive" or data.get("advanced") is True:
+                if data.get("advanced") is True or (backend != "drive" and backend not in QUICK_OAUTH):
                     args.append("--all")
-                else:
+                elif backend == "drive":
                     # Quick Drive wizard: optional desktop OAuth credentials.
                     for k in ("client_id", "client_secret"):
                         v = data.get(k, "")
@@ -776,6 +787,8 @@ class Controller:
         self.active = None
         self.cancelled = False
         self.stop_event = threading.Event()
+        self.poll_process = None
+        self.lsf_time_format = None
         self.pending = {}
         self.monitor_status = {}
         self.setup = ConnectionWizard(self)
@@ -800,6 +813,24 @@ class Controller:
             raise ValueError("A task is running. Stop it or wait for completion.")
         if self.setup.busy():
             raise ValueError("A connection wizard is active. Finish or cancel it first.")
+        self.cancel_poll()
+
+    def cancel_poll(self):
+        # Called under the controller lock. A transfer or interactive action
+        # may preempt a background listing, which is not a failed monitor.
+        p = self.poll_process
+        if p is None:
+            return
+        self.poll_process = None
+        if p.poll() is None:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(p.pid, signal.SIGTERM)
+            try:
+                p.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(p.pid, signal.SIGKILL)
+                p.wait()
 
     def remotes(self):
         with self.lock:
@@ -1181,6 +1212,8 @@ class Controller:
 
     def stop(self):
         with self.lock:
+            if self.stop_event.is_set():
+                self.cancel_poll()
             if not self.active:
                 return
             self.cancelled = True
@@ -1208,7 +1241,7 @@ class Controller:
                 return
             if current["mode"] == "bisync" and not current["initialized"]:
                 return
-            if (reason == "local" and not current.get("watch_local")) or (reason == "drive" and not current.get("watch_drive")):
+            if not current.get({"local": "watch_local", "drive": "watch_drive", "remote": "watch_remote"}.get(reason, "")):
                 return
             due = time.time() + current.get("watch_delay", 10)
             before = self.pending.get(job["id"])
@@ -1267,7 +1300,7 @@ class Controller:
         # Serialize rclone's refresh with jobs, remote settings and the OAuth wizard.
         # The network changes request itself runs outside this lock.
         with self.lock:
-            if self.active or self.setup.busy():
+            if self.active or self.setup.busy() or self.poll_process:
                 return None
             try:
                 c = config()
@@ -1357,9 +1390,96 @@ class Controller:
                         self.report_monitor(j, "drive", f"Google Drive: не удалось проверить изменения; повтор через {delay} с.", True)
             self.stop_event.wait(1)
 
+    def remote_scan(self, job, path):
+        # Older rclone builds lack --time-format. Prefer the backend's full
+        # timestamp precision whenever the installed version supports it.
+        if self.lsf_time_format is None:
+            help_text = subprocess.run([RCLONE, "lsf", "--help"], capture_output=True, timeout=5)
+            self.lsf_time_format = b"--time-format" in help_text.stdout
+        with tempfile.TemporaryFile(mode="w+t", encoding="utf-8", newline="", dir=DATA) as out, \
+                tempfile.TemporaryFile(mode="w+b", dir=DATA) as err:
+            with self.lock:
+                current = self.jobs.get(job["id"])
+                if (self.stop_event.is_set() or self.active or self.setup.busy() or self.poll_process
+                        or not current or not current["enabled"] or not current["previewed"]
+                        or not current.get("watch_remote") or auto_signature(current) != auto_signature(job)
+                        or (current["mode"] == "bisync" and not current["initialized"])):
+                    return None
+                if path not in remote_poll_paths(current, config()):
+                    return None
+                args = ["lsf", path, "--recursive", "--format", "psti", "--csv", "--separator", ","]
+                if self.lsf_time_format:
+                    args += ["--time-format", "max"]
+                args += scope_filters(current)
+                p = subprocess.Popen(command(args), stdout=out, stderr=err, start_new_session=True)
+                self.poll_process = p
+            try:
+                p.wait(timeout=120)
+            except subprocess.TimeoutExpired:
+                with self.lock:
+                    if self.poll_process is not p:
+                        return None
+                    self.cancel_poll()
+                raise ValueError("Cloud listing timed out.") from None
+            except BaseException:
+                with self.lock:
+                    if self.poll_process is p:
+                        self.cancel_poll()
+                raise
+            with self.lock:
+                if self.poll_process is not p:
+                    return None
+                self.poll_process = None
+            if p.returncode:
+                err.seek(0)
+                raise ValueError(rclone_error(err.read(65536).decode("utf-8", errors="replace")))
+            out.seek(0)
+            return remote_fingerprint(out, job["mode"] == "bisync")
+
+    def remote_loop(self):
+        states = {}
+        while not self.stop_event.is_set():
+            jobs = self.watched_jobs()
+            with self.lock:
+                try:
+                    c = config()
+                    desired = {(j["id"], path, auto_signature(j)): j for j in jobs if j.get("watch_remote")
+                               for path in remote_poll_paths(j, c)}
+                except (OSError, configparser.Error):
+                    desired = {}
+            states = {key: state for key, state in states.items() if key in desired}
+            # Give every due path a turn, even if an interactive operation
+            # has just preempted the previous background listing.
+            for key, job in sorted(desired.items(), key=lambda item: states.get(item[0], {}).get("next", 0)):
+                if self.stop_event.is_set():
+                    break
+                state = states.setdefault(key, dict(fingerprint=None, next=0, failures=0))
+                if state["next"] > time.monotonic():
+                    continue
+                path = key[1]
+                kind = "remote:" + path
+                name = path.partition(":")[0]
+                try:
+                    result = self.remote_scan(job, path)
+                    if result is None:
+                        state["next"] = time.monotonic() + 1
+                        continue
+                    changed = result != state["fingerprint"]
+                    state.update(fingerprint=result, failures=0, next=time.monotonic() + job["drive_interval"])
+                    self.report_monitor(job, kind, f"{name}: проверка изменений каждые {job['drive_interval']} с")
+                    if changed:
+                        self.queue_trigger(job, "remote")
+                except (ValueError, OSError, subprocess.SubprocessError, configparser.Error):
+                    state["failures"] += 1
+                    delay = min(300, 30 * (2 ** min(4, state["failures"] - 1)))
+                    state["next"] = time.monotonic() + delay
+                    self.report_monitor(job, kind, f"{name}: не удалось проверить изменения; повтор через {delay} с.", True)
+            self.stop_event.wait(1)
+
     def loop(self):
         threading.Thread(target=self.local_loop, daemon=True).start()
         threading.Thread(target=self.drive_loop, daemon=True).start()
+        threading.Thread(target=self.remote_loop, daemon=True).start()
         while not self.stop_event.wait(1):
             with self.lock:
                 self.setup.expire()

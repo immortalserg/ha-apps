@@ -1,3 +1,9 @@
+# 0.2.1
+
+- Require a personal Google OAuth client instead of the retiring shared rclone Drive client.
+- Clarify Desktop and Web client setup in the browser.
+- Verify native OAuth redirect with a synthetic personal client in CI.
+
 # 0.2.0
 
 - Browser-only remote configuration wizard for rclone backends.

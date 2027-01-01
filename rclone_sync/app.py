@@ -227,8 +227,14 @@ class ConnectionWizard:
             if backend not in {p["name"] for p in self.providers()}:
                 raise ValueError("Unsupported backend.")
             if backend == "drive" and data.get("advanced") is not True:
-                if bool(data.get("client_id")) != bool(data.get("client_secret")):
-                    raise ValueError("Supply both custom OAuth client fields, or neither.")
+                client_id = data.get("client_id")
+                secret = data.get("client_secret")
+                if bool(client_id) != bool(secret):
+                    raise ValueError("Supply both Google OAuth Client ID and Client Secret.")
+                if not client_id:
+                    old = config()
+                    if not replace or not old[name].get("client_id") or not old[name].get("client_secret"):
+                        raise ValueError("Google Drive requires your own OAuth Desktop Client ID and Client Secret. Create them in Google Cloud.")
             s = self.new_session(name, "rclone", replace)
             self.directory = Path(tempfile.mkdtemp(prefix="setup-", dir=DATA))
             atomic(self.directory / "rclone.conf", CONFIG.read_text(encoding="utf-8"))
@@ -350,6 +356,8 @@ class ConnectionWizard:
                     # The application starts the local OAuth listener, not the user's computer.
                     self._continue("true")
                     return
+                if option.get("Name") == "config_shared_client_id":
+                    raise ValueError("The shared Google Drive OAuth client is being retired. Start again with your own Google Cloud OAuth Client ID and Secret.")
                 if option.get("Name") == "config_token":
                     raise ValueError("This provider requires an unsupported authorization method. Use its client settings or import a remote.")
                 # Passwords/tokens from existing config must never become UI defaults.

@@ -85,12 +85,13 @@ function updateMethod(){
  $('google-settings').hidden=!google;
  $('redirect-label').hidden=!web;
  $('advanced-label').hidden=web;
- $('setup-method-hint').textContent=web?'Создайте OAuth-клиент типа Web application в Google Cloud, добавьте указанный Redirect URI и введите его ID и Secret. Для HTTPS-адреса HA возврат выполняется автоматически.':'Войдите в Google в новой вкладке, затем перенесите адрес возврата в приложение. Терминал не нужен. Собственный Desktop Client ID/Secret — необязательны.';
- f.elements.client_id.required=web;f.elements.client_secret.required=web;
+ $('setup-method-hint').textContent=web?'Создайте OAuth-клиент типа Web application в Google Cloud, добавьте указанный Redirect URI и введите его ID и Secret. Для HTTPS-адреса HA возврат выполняется автоматически.':'Создайте в Google Cloud OAuth-клиент типа Desktop app. Нужен Client ID и Secret: общий клиент rclone выводится из эксплуатации. Затем войдите в Google и перенесите адрес возврата. Терминал не нужен.';
+ const required=web||(google&&!editingRemote&&!f.elements.advanced.checked);f.elements.client_id.required=required;f.elements.client_secret.required=required;
  $('client-fields').hidden=!google;
 }
 $('drive-form').elements.backend.onchange=updateMethod;
 $('drive-form').elements.method.onchange=updateMethod;
+$('drive-form').elements.advanced.onchange=updateMethod;
 $('copy-redirect').onclick=()=>safe(async()=>{const f=$('drive-form').elements.redirect;f.select();try{await navigator.clipboard.writeText(f.value)}catch{document.execCommand('copy')}});
 function setupError(message){const target=$('setup-stage');const prior=target.querySelector('.setup-error');if(prior)prior.remove();const n=el('div','notice error setup-error',message);target.prepend(n)}
 async function setupRequest(path,body){

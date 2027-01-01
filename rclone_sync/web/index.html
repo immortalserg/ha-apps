@@ -18,9 +18,9 @@
 <label>Имя хранилища<input name="name" required placeholder="google-personal" pattern="[A-Za-z0-9][A-Za-z0-9_.\-]{0,62}"></label>
 <label>Тип хранилища<select name="backend" required></select></label>
 <div id="google-settings">
-<label>Способ подключения<select name="method"><option value="native">Вход через браузер (без собственного клиента)</option><option value="web">Автоматический возврат (собственный Web Client)</option></select></label>
-<p id="setup-method-hint" class="hint">Войдите в Google в новой вкладке, затем перенесите адрес возврата в приложение. Терминал не нужен.</p>
-<div id="client-fields"><label>Client ID<input name="client_id" autocomplete="off"></label><label>Client Secret<input type="password" name="client_secret" autocomplete="off"></label></div>
+<label>Способ подключения<select name="method"><option value="native">Вход через браузер (Desktop Client)</option><option value="web">Автоматический возврат (собственный Web Client)</option></select></label>
+<p id="setup-method-hint" class="hint">Создайте свой OAuth Client ID и Secret в Google Cloud, затем войдите через браузер. Терминал не нужен.</p>
+<p class="muted"><a href="https://console.cloud.google.com/auth/clients" target="_blank" rel="noopener noreferrer">Создать OAuth-клиент в Google Cloud</a> · <a href="https://rclone.org/drive/#making-your-own-client-id" target="_blank" rel="noopener noreferrer">Инструкция</a></p><div id="client-fields"><label>Client ID<input name="client_id" autocomplete="off"></label><label>Client Secret<input type="password" name="client_secret" autocomplete="off"></label></div>
 <label id="redirect-label" hidden>Разрешённый Redirect URI для OAuth Web Client<div class="path-control"><input name="redirect" readonly><button type="button" class="secondary" id="copy-redirect">Копировать</button></div></label>
 </div>
 <label class="inline-label" id="advanced-label"><input type="checkbox" name="advanced"> Расширенные настройки rclone</label>

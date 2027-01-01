@@ -148,12 +148,15 @@ class RcloneSyncTests(unittest.TestCase):
         self.assertEqual(self.c.remotes(),[dict(name="alias-web",type="alias")])
         self.assertFalse(any(self.app.DATA.glob("setup-*")))
     def test_native_google_oauth_link_without_login(self):
-        s=self.c.setup.begin({"name":"google-native","backend":"drive"})
+        with self.assertRaises(ValueError):
+            self.c.setup.begin({"name":"google-native","backend":"drive"})
+        s=self.c.setup.begin({"name":"google-native","backend":"drive","client_id":"test-native.apps.googleusercontent.com","client_secret":"fake-test-secret"})
         try:
             s=self.wait_setup({"oauth","question","error"})
             self.assertEqual(s["phase"],"oauth",s)
             self.assertEqual(urlsplit(s["auth_url"]).hostname,"accounts.google.com")
-            self.assertNotIn("token",json.dumps(s))
+            self.assertEqual(parse_qs(urlsplit(s["auth_url"]).query)["client_id"],["test-native.apps.googleusercontent.com"])
+            self.assertNotIn("fake-test-secret",json.dumps(s))
             with self.assertRaises(ValueError):
                 self.c.setup.paste_callback({"id":s["id"],"url":"http://127.0.0.1:53682/?code=fake&state=wrong"})
             with self.assertRaises(ValueError): self.c.start(self.job()["id"],"preview")

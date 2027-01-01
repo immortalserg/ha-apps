@@ -6,3 +6,5 @@
 .oauth-link{display:inline-block;background:var(--accent);color:var(--accentfg);padding:10px 15px;border-radius:8px;font-weight:650;text-decoration:none;margin:8px 0}
 .inline-label{display:flex;flex-direction:row;align-items:center;font-weight:400}.inline-label input{width:auto}
 #mkdir-form{margin-top:12px}#setup-stage{min-height:80px}#redirect-label input{font-size:12px}
+
+.diagnostic-action{display:block;width:fit-content;margin-top:8px;color:var(--accent);font-weight:650;text-decoration:underline;text-underline-offset:3px}

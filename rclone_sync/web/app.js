@@ -11,7 +11,17 @@ const statuses={new:'Новое',running:'Выполняется',preview_ok:'П
 const modes={copy:'Copy',sync:'Sync',bisync:'Bisync'};
 function el(tag, cls, txt){const n=document.createElement(tag);if(cls)n.className=cls;if(txt!==undefined)n.textContent=txt;return n}
 function btn(txt, fn, cls='secondary', disabled=false){const b=el('button',cls,txt);b.type='button';b.disabled=disabled;b.addEventListener('click',()=>safe(fn));return b}
-function notice(msg, err=false){$('notice').hidden=false;$('notice').textContent=msg;$('notice').className='notice'+(err?' error':'');}
+function diagnostic(target,msg,err=true){
+ target.textContent=msg;
+ if(err&&/\bAPI_DISABLED\b/.test(msg)){
+  const link=el('a','diagnostic-action','Включить Google Drive API ↗');
+  link.href='https://console.cloud.google.com/apis/library/drive.googleapis.com';
+  link.target='_blank';link.rel='noopener noreferrer';
+  target.append(link);
+ }
+ return target;
+}
+function notice(msg, err=false){const n=$('notice');n.hidden=false;n.className='notice'+(err?' error':'');diagnostic(n,msg,err);}
 async function safe(fn){try{await fn()}catch(e){notice(e.message,true)}}
 async function api(path,data){const options=data===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json','X-Rclone-Sync':'1'},body:JSON.stringify(data)};const r=await fetch('./api/'+path,options);const value=await r.json();if(!r.ok)throw Error(value.error||'Ошибка запроса');return value}
 async function post(path,data,msg){await api(path,data);if(msg)notice(msg);await refresh()}
@@ -60,7 +70,7 @@ async function checkRemote(remote){
  finally{checkingRemote=null;render()}
 }
 async function browse(field,value){browseField=field;const roots=[...state.roots,...state.remotes.map(r=>r.name+':')];const select=$('browse-root');select.replaceChildren(...roots.map(r=>{const o=el('option','',r);o.value=r;return o}));let p=value||roots[0];if(!p)throw Error('Нет доступных каталогов.');select.value=roots.find(r=>p===r||p.startsWith(r.endsWith(':')?r:r+'/'))||roots[0];$('browse-select').hidden=!field;$('browse-dialog').showModal();await loadDirs(p)}
-async function loadDirs(path){browsePath='';$('browse-path').value=path;$('browse-list').replaceChildren(el('div','empty','Загрузка…'));$('browse-select').disabled=true;$('mkdir-submit').disabled=true;try{const d=await api('dirs?path='+encodeURIComponent(path));browsePath=d.path;$('browse-path').value=d.path;const list=$('browse-list');list.replaceChildren();if(!d.dirs.length)list.append(el('div','empty','Нет подкаталогов.'));for(const n of d.dirs){list.append(btn('📁 '+n,()=>loadDirs(d.path+(d.path.endsWith(':')||d.path.endsWith('/')?'':'/')+n),'secondary'))}if(d.truncated)list.append(el('div','empty','Показаны первые 2000 каталогов.'));$('browse-select').disabled=false;$('mkdir-submit').disabled=false}catch(e){$('browse-list').replaceChildren(el('div','empty',e.message));throw e}}
+async function loadDirs(path){browsePath='';$('browse-path').value=path;$('browse-list').replaceChildren(el('div','empty','Загрузка…'));$('browse-select').disabled=true;$('mkdir-submit').disabled=true;try{const d=await api('dirs?path='+encodeURIComponent(path));browsePath=d.path;$('browse-path').value=d.path;const list=$('browse-list');list.replaceChildren();if(!d.dirs.length)list.append(el('div','empty','Нет подкаталогов.'));for(const n of d.dirs){list.append(btn('📁 '+n,()=>loadDirs(d.path+(d.path.endsWith(':')||d.path.endsWith('/')?'':'/')+n),'secondary'))}if(d.truncated)list.append(el('div','empty','Показаны первые 2000 каталогов.'));$('browse-select').disabled=false;$('mkdir-submit').disabled=false}catch(e){$('browse-list').replaceChildren(diagnostic(el('div','empty notice error'),e.message));throw e}}
 $('drive-open').onclick=()=>safe(()=>openSetup());
 $('local-open').onclick=()=>safe(()=>browse(null,state.roots[0]));
 $('import-open').onclick=()=>{$('import-form').reset();$('import-dialog').showModal()};
@@ -108,7 +118,7 @@ $('drive-form').elements.advanced.onchange=updateMethod;
 $('reset-redirect').onclick=()=>{try{localStorage.removeItem(REDIRECT_ORIGIN_KEY)}catch{}$('drive-form').elements.redirect.value=RedirectURI.current(location.href).href};
 $('copy-redirect').onclick=async()=>{try{const uri=normalizeRedirect();const f=$('drive-form').elements.redirect;f.select();try{await navigator.clipboard.writeText(uri)}catch{document.execCommand('copy')}}catch(e){alert(e.message)}};
 $('drive-form').elements.redirect.onchange=()=>{try{normalizeRedirect()}catch{/* User may still be editing; validate explicitly on copy or submit. */}};
-function setupError(message){const target=$('setup-stage');const prior=target.querySelector('.setup-error');if(prior)prior.remove();const n=el('div','notice error setup-error',message);target.prepend(n)}
+function setupError(message){const target=$('setup-stage');const prior=target.querySelector('.setup-error');if(prior)prior.remove();const n=diagnostic(el('div','notice error setup-error'),message);target.prepend(n)}
 async function setupRequest(path,body){
  if(setupSubmitting)return;setupSubmitting=true;
  try{const response=await api(path,body);if(response&&response.phase){state.setup=response;setupKey='';renderSetup(response)}await refresh();return true}
@@ -151,7 +161,7 @@ function renderSetup(s){
  const key=JSON.stringify(s);if(key===setupKey)return;setupKey=key;
  $('setup-title').textContent='Подключение: '+s.name;$('drive-form').hidden=true;
  const target=$('setup-stage');target.hidden=false;target.replaceChildren();
- if(s.error)target.append(el('div','notice error',s.error));
+ if(s.error)target.append(diagnostic(el('div','notice error'),s.error));
  if(['working','exchanging','cancelling'].includes(s.phase)){target.append(el('p','muted',s.phase==='cancelling'?'Отмена…':'Rclone выполняет подключение…'));return;}
  if(s.phase==='done'){target.append(el('p','hint','Настройки хранилища сохранены. Нажмите «Проверить» в списке хранилищ, чтобы подтвердить доступ к файлам.'),btn('Готово',()=>{$('drive-dialog').close()},'primary'));return;}
  if(s.phase==='error'){target.append(btn('Закрыть',()=>{$('drive-dialog').close()},'secondary'));return;}
@@ -191,5 +201,5 @@ async function closeSetup(){
 $('setup-close').onclick=()=>safe(closeSetup);
 $('setup-form-cancel').onclick=()=>safe(closeSetup);
 $('drive-dialog').addEventListener('cancel',e=>{e.preventDefault();safe(closeSetup)});
-$('mkdir-form').onsubmit=e=>{e.preventDefault();safe(async()=>{if(!browsePath)return;const b=$('mkdir-submit');b.disabled=true;try{const d=await api('mkdir',{path:browsePath,name:$('mkdir-name').value.trim()});$('mkdir-name').value='';await loadDirs(d.path)}catch(err){alert(err.message)}finally{b.disabled=false}})};
+$('mkdir-form').onsubmit=e=>{e.preventDefault();safe(async()=>{if(!browsePath)return;const b=$('mkdir-submit');b.disabled=true;try{const d=await api('mkdir',{path:browsePath,name:$('mkdir-name').value.trim()});$('mkdir-name').value='';await loadDirs(d.path)}catch(err){const list=$('browse-list');list.querySelector('.mkdir-error')?.remove();list.prepend(diagnostic(el('div','notice error mkdir-error'),err.message))}finally{b.disabled=!browsePath}})};
 safe(refresh);setInterval(()=>safe(refresh),3000);

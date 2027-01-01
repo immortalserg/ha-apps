@@ -1,3 +1,7 @@
+# 0.2.5
+
+- Show a direct, safe Google Cloud Console link whenever API_DISABLED is reported in the web interface.
+
 # 0.2.4
 
 - Add a read-only storage connection check directly in the web interface.

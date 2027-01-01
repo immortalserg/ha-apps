@@ -45,13 +45,15 @@ test('batch UI selects nested folders, chooses destination and submits disabled 
  vm.runInContext(fs.readFileSync(require.resolve('../web/app.js'),'utf8'),context);
  // Startup refresh is asynchronous.
  await new Promise(resolve=>setImmediate(resolve));
- await vm.runInContext("openBatch('google:',true)",context);
+ vm.runInContext('chooseJobKind(state.remotes[0])',context);
+ assert.equal(get('job-kind-dialog').open,true);
+ await get('kind-selected').onclick();
+ assert.equal(get('job-kind-dialog').open,false);
  const selectFolder=path=>{
   const c=get('browse-list').querySelectorAll('input[data-folder]').find(x=>x.dataset.folder===path);
   assert.ok(c,path);c.checked=true;c.onchange();
  };
- get('browse-root-files').checked=true;get('browse-root-files').onchange();
- assert.equal(get('browse-select').disabled,false);
+ assert.equal(get('browse-select').disabled,true);
  selectFolder('google:Documents');
  await vm.runInContext("loadDirs('google:Projects')",context);
  selectFolder('google:Projects/2026');
@@ -65,26 +67,26 @@ test('batch UI selects nested folders, chooses destination and submits disabled 
  get('batch-form').onsubmit({preventDefault(){},currentTarget:get('batch-form')});
  await new Promise(resolve=>setImmediate(resolve));
  assert.deepEqual(submitted.sources,['google:Documents','google:Projects/2026']);
- assert.equal(submitted.root_files,true);assert.equal(submitted.source_root,'google:');assert.equal(submitted.target,'/share/GoogleDrive');
+ assert.equal(submitted.root_files,undefined);assert.equal(submitted.trigger_mode,'schedule');assert.equal(submitted.source_root,'google:');assert.equal(submitted.target,'/share/GoogleDrive');
  assert.equal(submitted.mode,'copy');assert.equal(get('batch-dialog').open,false);
  await vm.runInContext("openBatch('google:',true)",context);
- get('browse-root-files').checked=true;get('browse-root-files').onchange();
+ selectFolder('google:Other');
  assert.equal(get('browse-select').disabled,false);
  get('browse-select').onclick();
  await vm.runInContext("browse('batch_target','/share/GoogleDrive')",context);
  get('browse-select').onclick();
  assert.equal(get('batch-submit').disabled,false);
  const form=get('batch-form');form.elements.mode.value='bisync';form.elements.mode.onchange();
- assert.equal(form.elements.watch_local.disabled,false);assert.equal(form.elements.watch_drive.disabled,false);
- form.elements.watch_local.checked=true;form.elements.watch_drive.checked=true;form.elements.periodic.checked=false;
+ form.elements.trigger_mode.value='changes';form.elements.trigger_mode.onchange();
+ assert.equal(get('batch-watch-options').hidden,false);assert.equal(get('batch-schedule-interval').hidden,true);
+ assert.match(get('batch-auto-help').textContent,/локальный диск и Google Drive/);
  form.elements.watch_delay.value='15';form.elements.drive_interval.value='30';
- form.elements.watch_local.onchange();
  get('batch-form').onsubmit({preventDefault(){},currentTarget:get('batch-form')});
  await new Promise(resolve=>setImmediate(resolve));
- assert.deepEqual(submitted.sources,[]);
- assert.equal(submitted.root_files,true);
+ assert.deepEqual(submitted.sources,['google:Other']);
+ assert.equal(submitted.root_files,undefined);
  assert.equal(submitted.target,'/share/GoogleDrive');
- assert.equal(submitted.watch_local,true);assert.equal(submitted.watch_drive,true);assert.equal(submitted.periodic,false);assert.equal(submitted.watch_delay,'15');
+ assert.equal(submitted.trigger_mode,'changes');assert.equal(submitted.watch_delay,'15');
 });
 
 test('root job defaults to full tree and exclusion picker saves literal file and folder paths',async()=>{
@@ -100,7 +102,8 @@ test('root job defaults to full tree and exclusion picker saves literal file and
  });
  vm.runInContext(fs.readFileSync(require.resolve('../web/app.js'),'utf8'),context);
  await new Promise(resolve=>setImmediate(resolve));
- vm.runInContext("openRootJob(state.remotes[0])",context);
+ vm.runInContext("chooseJobKind(state.remotes[0])",context);get('kind-whole').onclick();
+ assert.equal(get('job-kind-dialog').open,false);
  const f=get('job-form');f.elements.mode.value='bisync';f.elements.target.value='/share/GoogleDrive';
  assert.equal(f.elements.source.value,'google:');assert.equal(f.elements.scope.value,'tree');
  await vm.runInContext("openExclusions()",context);
@@ -108,7 +111,20 @@ test('root job defaults to full tree and exclusion picker saves literal file and
  get('exclude-apply').onclick();
  assert.equal(f.elements.exclude_paths.value,'Archive/\nfile [1].txt');
  const data=vm.runInContext("jobData($('job-form'))",context);
- assert.deepEqual(Array.from(data.exclusions),['Archive/','file [1].txt']);assert.equal(data.scope,'tree');
+ assert.deepEqual(Array.from(data.exclusions),['Archive/','file [1].txt']);assert.equal(data.scope,'tree');assert.equal(data.job_type,'whole');
+ for(const [mode,watchHidden,scheduleHidden] of [['changes',false,true],['schedule',true,false],['both',false,false]]){
+  f.elements.trigger_mode.value=mode;f.elements.trigger_mode.onchange();
+  assert.equal(get('job-watch-options').hidden,watchHidden);
+  assert.equal(get('job-schedule-interval').hidden,scheduleHidden);
+  assert.equal(f.elements.interval.disabled,scheduleHidden);assert.equal(f.elements.watch_delay.disabled,watchHidden);
+  const payload=vm.runInContext("jobData($('job-form'))",context);
+  assert.equal(payload.trigger_mode,mode);
+ }
+ assert.match(get('job-auto-help').textContent,/локальный диск и Google Drive/);
+ f.elements.mode.value='copy';f.elements.mode.onchange();
+ assert.match(get('job-auto-help').textContent,/Google Drive. Только источник/);
+ f.elements.source.value='/share/GoogleDrive';f.elements.mode.value='copy';f.elements.mode.onchange();
+ assert.equal(get('job-drive-interval').hidden,true);
 });
 
 test('job cards expose one state-dependent action, journal and additional actions',async()=>{

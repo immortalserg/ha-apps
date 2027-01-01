@@ -128,11 +128,26 @@ def drive_remotes(job, c):
 
 def auto_options(data, old, source, target, mode, c):
     opts = {}
-    for key in ("watch_local", "watch_drive", "periodic"):
-        value = data.get(key, (old or {}).get(key, AUTO_DEFAULTS[key]))
-        if not isinstance(value, bool):
-            raise ValueError("Некорректные настройки автосинхронизации.")
-        opts[key] = value
+    job = dict(source=source, target=target, mode=mode)
+    local = any(p.startswith("/") for p in monitored_paths(job))
+    drive = bool(drive_remotes(job, c))
+    if "trigger_mode" in data:
+        trigger = data["trigger_mode"]
+        if trigger not in ("changes", "schedule", "both"):
+            raise ValueError("Выберите способ запуска: по изменениям, по времени или оба.")
+        watch = trigger != "schedule"
+        if watch and not (local or drive):
+            raise ValueError("Отслеживание изменений недоступно для выбранного источника. Выберите запуск по времени.")
+        # One explicit choice controls all available detectors. The server,
+        # not UI-provided booleans, determines which sides can be watched.
+        opts.update(watch_local=watch and local, watch_drive=watch and drive, periodic=trigger != "changes")
+    else:
+        # Legacy API and saved settings remain compatible.
+        for key in ("watch_local", "watch_drive", "periodic"):
+            value = data.get(key, (old or {}).get(key, AUTO_DEFAULTS[key]))
+            if not isinstance(value, bool):
+                raise ValueError("Некорректные настройки автосинхронизации.")
+            opts[key] = value
     for key, lo, hi in (("watch_delay", 5, 300), ("drive_interval", 15, 600)):
         try:
             value = int(data.get(key, (old or {}).get(key, AUTO_DEFAULTS[key])))
@@ -141,10 +156,9 @@ def auto_options(data, old, source, target, mode, c):
         if not lo <= value <= hi:
             raise ValueError("Задержка: 5–300 с. Проверка Google Drive: 15–600 с.")
         opts[key] = value
-    job = dict(source=source, target=target, mode=mode)
-    if opts["watch_local"] and not any(p.startswith("/") for p in monitored_paths(job)):
+    if opts["watch_local"] and not local:
         raise ValueError("Для отслеживания локальных изменений выберите локальный источник или Bisync с локальным каталогом.")
-    if opts["watch_drive"] and not drive_remotes(job, c):
+    if opts["watch_drive"] and not drive:
         raise ValueError("Отслеживание облачных изменений доступно для Google Drive с OAuth на стороне источника или в Bisync.")
     if not any(opts[k] for k in ("watch_local", "watch_drive", "periodic")):
         raise ValueError("Выберите хотя бы один способ автоматического запуска.")
@@ -157,7 +171,7 @@ def auto_signature(job):
 def new_job(name, source, target, mode, minutes, limit, ident=None, scope="tree", auto=None):
     return dict(id=ident or uuid.uuid4().hex, name=name, mode=mode, source=source, target=target,
                 interval=minutes, max_delete=limit, scope=scope, enabled=False, previewed=False,
-                initialized=False, status="new", last_run=None, next_run=None, exit_code=None, exclusions=[],
+                initialized=False, status="new", last_run=None, next_run=None, exit_code=None, exclusions=[], job_type="selected",
                 **(auto or AUTO_DEFAULTS))
 
 def path_parts(value):
@@ -930,8 +944,11 @@ class Controller:
             if scope not in ("tree", "files"):
                 raise ValueError("Некорректный выбор содержимого.")
             exclusions = exclusion_paths(data.get("exclusions", (old or {}).get("exclusions", [])), mode)
+            job_type = data.get("job_type", (old or {}).get("job_type", "whole"))
+            if job_type not in ("whole", "selected"):
+                raise ValueError("Некорректный тип задания.")
             auto = auto_options(data, old, a, b, mode, c)
-            fields = dict(id=ident, name=name, mode=mode, source=a, target=b, interval=minutes, max_delete=limit, scope=scope, exclusions=exclusions, **auto)
+            fields = dict(id=ident, name=name, mode=mode, source=a, target=b, interval=minutes, max_delete=limit, scope=scope, exclusions=exclusions, job_type=job_type, **auto)
             for other in self.jobs.values():
                 if other["id"] != ident and jobs_conflict(fields, other):
                     # Existing legacy overlapping jobs may edit non-path settings,
@@ -1382,7 +1399,9 @@ class Controller:
                 pending = self.pending.get(j["id"]) if j["enabled"] else None
                 jobs.append(dict(j, auto_pending=pending["due"] if pending else None,
                                  monitor_status=self.monitor_status.get(j["id"], {}) if j["enabled"] else {}))
-            return dict(jobs=jobs, remotes=self.remotes(), active=self.active, setup=self.setup.status(), roots=[str(r) for r in ROOTS])
+            c = config()
+            remotes = [dict(r, watch_drive=bool(c[r["name"]].get("token")) and r["type"] == "drive") for r in self.remotes()]
+            return dict(jobs=jobs, remotes=remotes, active=self.active, setup=self.setup.status(), roots=[str(r) for r in ROOTS])
 
     def tail(self, ident):
         with self.lock:
@@ -1424,6 +1443,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if path in ("/", "/index.html"):
                 self.send(200, (WEB/"index.html").read_bytes(), "text/html; charset=utf-8")
+            elif path == "/icon.png":
+                self.send(200, (WEB/"icon.png").read_bytes(), "image/png")
             elif path in ("/app.js", "/redirect.js", "/paths.js", "/style.css"):
                 self.send(200, (WEB/path[1:]).read_bytes(), "text/javascript; charset=utf-8" if path.endswith(".js") else "text/css; charset=utf-8")
             elif path == "/oauth-callback":

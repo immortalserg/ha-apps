@@ -3,6 +3,7 @@ import sys
 import io
 from urllib.parse import urlsplit, parse_qs
 import subprocess
+import struct
 import importlib.util
 import tempfile
 import time
@@ -452,6 +453,12 @@ class RcloneSyncTests(unittest.TestCase):
             self.assertIn("Rclone Sync",urllib.request.urlopen(url+"/").read().decode())
             self.assertIn("OAuth redirect URL helpers",urllib.request.urlopen(url+"/redirect.js").read().decode())
             self.assertIn("Shared folder selection",urllib.request.urlopen(url+"/paths.js").read().decode())
+            with urllib.request.urlopen(url+"/icon.png") as response:
+                self.assertEqual(response.headers.get_content_type(),"image/png")
+                png=response.read()
+                self.assertEqual(png[:8],b"\x89PNG\r\n\x1a\n")
+                self.assertEqual(struct.unpack(">II",png[16:24]),(128,128))
+
             self.assertEqual(json.load(urllib.request.urlopen(url+"/api/state"))["jobs"],[])
             req=urllib.request.Request(url+"/api/job",data=b"{}",headers={"Content-Type":"application/json"})
             with self.assertRaises(urllib.error.HTTPError) as e: urllib.request.urlopen(req)
@@ -533,6 +540,40 @@ class RcloneSyncTests(unittest.TestCase):
         for root in (self.source,self.target):
             self.assertEqual((root/"secret"/"file").read_text(),str(root))
             self.assertEqual((root/"skip.txt").read_text(),str(root))
+
+    def test_explicit_three_trigger_modes_for_whole_and_selected_jobs(self):
+        self.c.add_drive(dict(name="google",token='{"access_token":"fake-access","refresh_token":"fake-refresh"}'))
+        data=dict(name="Root",mode="bisync",source="google:",target=str(self.target),job_type="whole")
+        j=self.c.put_job({**data,"trigger_mode":"changes"})
+        self.assertEqual(j["job_type"],"whole")
+        self.assertTrue(j["watch_local"]);self.assertTrue(j["watch_drive"]);self.assertFalse(j["periodic"])
+        j.update(previewed=True,initialized=True,enabled=True)
+        changed=self.c.put_job({**data,"id":j["id"],"trigger_mode":"schedule"})
+        self.assertFalse(changed["watch_local"]);self.assertFalse(changed["watch_drive"]);self.assertTrue(changed["periodic"])
+        self.assertTrue(changed["initialized"]);self.assertTrue(changed["enabled"]);self.assertIsNotNone(changed["next_run"])
+        combined=self.c.put_job({**data,"id":j["id"],"trigger_mode":"both"})
+        self.assertTrue(combined["watch_local"]);self.assertTrue(combined["watch_drive"]);self.assertTrue(combined["periodic"])
+        self.assertTrue(combined["initialized"])
+        self.c.delete_job(j["id"])
+        # One-way jobs watch their source only.
+        j=self.c.put_job({**data,"mode":"copy","trigger_mode":"changes"})
+        self.assertFalse(j["watch_local"]);self.assertTrue(j["watch_drive"])
+        self.c.delete_job(j["id"])
+        j=self.c.put_job(dict(name="Local",mode="bisync",source=str(self.source),target=str(self.target),trigger_mode="both"))
+        self.assertTrue(j["watch_local"]);self.assertFalse(j["watch_drive"]);self.assertTrue(j["periodic"])
+        self.c.delete_job(j["id"])
+        self.c.import_config("[alias]\ntype = alias\nremote = "+str(self.source)+"\n")
+        with self.assertRaises(ValueError):
+            self.c.put_job(dict(name="Unsupported",mode="copy",source="alias:",target=str(self.target),trigger_mode="changes"))
+        (self.source/"A").mkdir()
+        for trigger, local, periodic in (("changes",True,False),("schedule",False,True),("both",True,True)):
+            batch=self.c.put_jobs_batch(dict(source_root=str(self.root),sources=[str(self.source/"A")],target=str(self.target),mode="bisync",trigger_mode=trigger))
+            job=batch[0]
+            self.assertEqual(job["job_type"],"selected")
+            self.assertEqual(job["watch_local"],local);self.assertEqual(job["periodic"],periodic)
+            self.c.delete_job(job["id"])
+        with self.assertRaises(ValueError):
+            self.c.put_job({**data,"trigger_mode":"invalid"})
 
     def test_auto_settings_migrate_and_preserve_bisync_state(self):
         j = self.job("bisync")

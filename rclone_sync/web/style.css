@@ -12,3 +12,7 @@
 .action-list{display:grid;gap:8px}.action-list button{text-align:left;white-space:normal}.job-actions .more-action,.actions .more-action{font-size:20px;line-height:1;padding:8px 13px}.limit-options{border:1px solid var(--line);border-radius:8px;padding:0 12px;margin:12px 0}.limit-options summary{font-weight:600;cursor:pointer;margin:10px 0}.limit-options p{margin:8px 0 12px}.job-actions .primary{font-weight:650}
 
 .monitor-warning{color:var(--danger)}
+
+.job-kind-list{display:grid;gap:12px}.job-kind{display:flex;flex-direction:column;align-items:flex-start;text-align:left;white-space:normal;gap:6px;padding:15px}.job-kind span{color:var(--muted);font-size:13px;font-weight:400}.job-kind strong{font-size:15px}
+
+.brand-mark{display:block;background:transparent;border-radius:0;object-fit:contain;flex-shrink:0}

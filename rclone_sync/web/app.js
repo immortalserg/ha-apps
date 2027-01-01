@@ -2,9 +2,9 @@
 const $=id=>document.getElementById(id);
 let state={jobs:[],remotes:[],roots:[],active:null,setup:null}, logId=null, browseField=null, browsePath='', refreshing=false;
 let setupKey='', editingRemote=null, providers=[], setupSubmitting=false, oauthWatch=null, checkingRemote=null;
-let batchRoot='', batchSources=[], batchRootFiles=false, pendingRoot='', pendingSources=[], pendingRootFiles=false, batchSaving=false, browseRequest=0;
+let batchRoot='', batchSources=[], pendingRoot='', pendingSources=[], batchSaving=false, browseRequest=0;
 let pendingJob=null, actionSubject=null, actionRenderKey='';
-let editingJob=null, excludePending=[], excludeRoot='', excludePath='', excludeRequest=0;
+let kindRemote=null, editingJob=null, excludePending=[], excludeRoot='', excludePath='', excludeRequest=0;
 const REDIRECT_ORIGIN_KEY='rclone-sync.google-oauth-origin';
 function redirectPreference(){try{return localStorage.getItem(REDIRECT_ORIGIN_KEY)||''}catch{return ''}}
 function rememberRedirect(uri){try{localStorage.setItem(REDIRECT_ORIGIN_KEY,new URL(uri).origin)}catch{}}
@@ -38,8 +38,15 @@ async function toggleSchedule(j){
  if(!j.enabled&&!confirm('Включить автоматическую синхронизацию: '+autoLabel(j)+'? Изменения и удаления будут выполняться без ручного подтверждения.'))return;
  await post('schedule',{id:j.id,enabled:!j.enabled},j.enabled?'Автоматическая синхронизация выключена.':'Автоматическая синхронизация включена.');
 }
+function triggerModeFor(j){
+ const watch=!!(j?.watch_local||j?.watch_drive),schedule=j?.periodic!==false;
+ return watch?(schedule?'both':'changes'):'schedule'
+}
 function autoLabel(j){
- const parts=[];if(j.watch_local)parts.push('локальные изменения');if(j.watch_drive)parts.push('Google Drive');if(j.periodic!==false)parts.push('каждые '+j.interval+' мин');return parts.join(' · ')||'не настроено'
+ const mode=triggerModeFor(j);
+ if(mode==='changes')return 'По изменениям';
+ if(mode==='both')return 'По изменениям + каждые '+j.interval+' мин';
+ return 'По времени · каждые '+j.interval+' мин'
 }
 function triggerLabel(v){return (v||'').split('+').map(x=>({local:'локальные изменения',drive:'Google Drive',schedule:'расписание',manual:'вручную'})[x]||'').filter(Boolean).join(' + ')}
 function primaryJob(j){
@@ -75,7 +82,6 @@ function renderActions(){
   add('Изменить настройки',()=>openJob(j),'secondary',busy);
   add('Удалить задание',async()=>{if(confirm('Удалить только задание? Файлы не удаляются.'))await post('delete_job',{id:j.id},'Задание удалено.')},'danger',busy);
  }else{
-  add('Выбрать отдельные папки',()=>openBatch(item.name+':',true),'secondary',busy);
   add('Проверить доступ',()=>checkRemote(item),'secondary',busy||checkingRemote!==null);
   add('Настроить хранилище',()=>openSetup(item),'secondary',busy);
   add('Удалить хранилище',async()=>{if(confirm('Удалить настройки хранилища '+item.name+'? Файлы в облаке не удаляются.'))await post('remove_remote',{name:item.name},'Хранилище удалено.')},'danger',busy);
@@ -91,14 +97,14 @@ function render(){
  for(const remote of state.remotes){
   const row=el('div','entry'),top=el('div','top'),text=el('div'),actions=el('div','actions');
   text.append(el('div','entry-title',remote.name),el('div','remote-type',remote.type));
-  actions.append(btn('Синхронизировать',()=>openRootJob(remote),'primary',busyJobs()),
+  actions.append(btn('Синхронизировать',()=>chooseJobKind(remote),'primary',busyJobs()),
    btn('Обзор',()=>browse(null,remote.name+':'),'secondary',busyJobs()),moreButton('remote',remote.name));
   top.append(text,actions);row.append(top);r.append(row)
  }
  const jobs=$('jobs');jobs.replaceChildren();
  if(!state.jobs.length)jobs.append(el('div','empty','Создайте и проверьте задание.'));
  for(const j of state.jobs){
-  const row=el('article','entry'),top=el('div','top'),text=el('div');text.append(el('div','entry-title',j.name),el('div','entry-meta',modes[j.mode]+(j.scope==='files'?' · Только файлы':'')+' · '+autoLabel(j)+(j.enabled?' · включено':' · выключено')));top.append(text,el('div','pill'+(['error','cancelled','interrupted'].includes(j.status)?' error':''),statuses[j.status]||j.status));row.append(top);
+  const row=el('article','entry'),top=el('div','top'),text=el('div');text.append(el('div','entry-title',j.name),el('div','entry-meta',modes[j.mode]+(j.scope==='files'?' · Только файлы':j.job_type==='selected'?' · Выбранная папка':j.job_type==='whole'?' · Вся папка':'')+' · '+autoLabel(j)+(j.enabled?' · включено':' · выключено')));top.append(text,el('div','pill'+(['error','cancelled','interrupted'].includes(j.status)?' error':''),statuses[j.status]||j.status));row.append(top);
   const paths=el('div','paths');paths.append(el('span','',j.source),el('span','',(j.mode==='bisync'?'↔':'→')+' '+j.target));row.append(paths);
   row.append(el('div','entry-meta','Последний запуск: '+date(j.last_run)+(j.last_trigger?' · '+triggerLabel(j.last_trigger):'')+(j.enabled&&j.next_run?' · по расписанию: '+date(j.next_run):'')+(j.mode==='bisync'?(j.initialized?' · Bisync готов':' · Требуется инициализация'):'')));
   if(j.exclusions?.length)row.append(el('div','entry-meta','Исключено: '+j.exclusions.length));
@@ -108,7 +114,7 @@ function render(){
   a.append(primaryJob(j),btn('Журнал',()=>openLog(j)),moreButton('job',j.id));
   row.append(a);jobs.append(row)
  }
- $('job-new').disabled=busyJobs();$('batch-new').disabled=busyJobs()||batchSaving;$('drive-open').disabled=!!state.active||pendingJob!==null;$('drive-open').textContent=setupBusy()?'Продолжить подключение':'+ Хранилище';$('import-open').disabled=busyJobs();$('local-open').disabled=busyJobs();if($('actions-dialog').open)renderActions();
+ $('job-new').disabled=busyJobs()||batchSaving;$('drive-open').disabled=!!state.active||pendingJob!==null;$('drive-open').textContent=setupBusy()?'Продолжить подключение':'+ Хранилище';$('import-open').disabled=busyJobs();$('local-open').disabled=busyJobs();if($('actions-dialog').open)renderActions();
  if($('drive-dialog').open&&state.setup&&$('drive-form').hidden&&!setupSubmitting)renderSetup(state.setup);
 }
 async function refresh(){if(refreshing)return;refreshing=true;try{state=await api('state');render();if(logId){if(!state.jobs.some(j=>j.id===logId)){logId=null;$('log-panel').hidden=true}else await updateLog()}}finally{refreshing=false}}
@@ -135,13 +141,20 @@ function exclusionSummary(){
 function openJob(j){
  const f=$('job-form');f.reset();editingJob=j||null;$('job-title').textContent=j?'Изменить задание':'Новое задание';
  if(j)for(const k of ['id','name','mode','source','target','interval','max_delete'])f.elements[k].value=j[k];
- f.elements.scope.value=j?.scope||'tree';f.elements.exclude_paths.value=(j?.exclusions||[]).join('\n');
- $('job-exclusions').open=!!j?.exclusions?.length;exclusionSummary();setAuto('job',j);$('job-limits').open=false;modeHint();$('job-dialog').showModal()
+ f.elements.job_type.value=j?.job_type||'whole';f.elements.scope.value=j?.scope||'tree';f.elements.exclude_paths.value=(j?.exclusions||[]).join('\n');
+ $('job-legacy-scope').hidden=j?.scope!=='files';$('job-exclusions').hidden=j?.job_type==='selected'&&!j?.exclusions?.length;
+ $('job-exclusions').open=!j||!!j?.exclusions?.length;exclusionSummary();setAuto('job',j);$('job-limits').open=false;modeHint();$('job-dialog').showModal()
 }
-function openRootJob(remote){
- openJob();const f=$('job-form');f.elements.name.value=remote.name;f.elements.source.value=remote.name+':';
- f.elements.scope.value='tree';$('job-title').textContent='Синхронизация хранилища';$('job-exclusions').open=true;autoUi('job')
+function chooseJobKind(remote=null){
+ kindRemote=remote;$('job-kind-dialog').showModal()
 }
+function openRootJob(remote=null){
+ openJob();const f=$('job-form');
+ if(remote){f.elements.name.value=remote.name;f.elements.source.value=remote.name+':'}
+ f.elements.scope.value='tree';f.elements.job_type.value='whole';$('job-title').textContent='Вся папка с исключениями';$('job-exclusions').open=true;autoUi('job')
+}
+$('kind-whole').onclick=()=>{$('job-kind-dialog').close();openRootJob(kindRemote)};
+$('kind-selected').onclick=()=>{$('job-kind-dialog').close();return safe(()=>openBatch(kindRemote?kindRemote.name+':':'',true))};
 function exclusionAncestor(relative){return excludePending.some(p=>p.endsWith('/')&&relative.startsWith(p)&&p!==relative)}
 function renderExcludeCount(){$('exclude-count').textContent='Исключено: '+excludePending.length+' / 200'}
 async function loadExclusions(path){
@@ -201,24 +214,29 @@ function limitHint(prefix){
 }
 function setAuto(prefix,j){
  const f=$(prefix+'-form'),v=j||{};
- f.elements.watch_local.checked=!!v.watch_local;f.elements.watch_drive.checked=!!v.watch_drive;
- f.elements.periodic.checked=v.periodic!==false;
+ f.elements.trigger_mode.value=triggerModeFor(v);
  f.elements.watch_delay.value=v.watch_delay||10;f.elements.drive_interval.value=v.drive_interval||30;
- $(prefix+'-auto').open=!!(v.watch_local||v.watch_drive);
 }
 function autoUi(prefix){
  const f=$(prefix+'-form'),source=prefix==='batch'?batchRoot:f.elements.source.value.trim(),target=f.elements.target.value.trim();
  const paths=f.elements.mode.value==='bisync'?[source,target]:[source];
- const local=paths.some(p=>p.startsWith('/')),drive=paths.some(p=>state.remotes.some(r=>r.type==='drive'&&p.startsWith(r.name+':')));
- f.elements.watch_local.disabled=!local;f.elements.watch_drive.disabled=!drive;
- if(!local)f.elements.watch_local.checked=false;if(!drive)f.elements.watch_drive.checked=false;
- $(prefix+'-watch-options').hidden=!(f.elements.watch_local.checked||f.elements.watch_drive.checked);
- const parts=[];if(f.elements.watch_local.checked)parts.push('локальный диск');if(f.elements.watch_drive.checked)parts.push('Google Drive');if(f.elements.periodic.checked)parts.push('расписание');
- $(prefix+'-auto-summary').textContent='Автозапуск · '+(parts.join(', ')||'не выбран');
+ const local=paths.some(p=>p.startsWith('/')),drive=paths.some(p=>state.remotes.some(r=>r.type==='drive'&&r.watch_drive!==false&&p.startsWith(r.name+':')));
+ const mode=f.elements.trigger_mode.value||'schedule',watch=mode!=='schedule',periodic=mode!=='changes';
+ $(prefix+'-watch-options').hidden=!watch;
+ $(prefix+'-drive-interval').hidden=!drive;
+ $(prefix+'-schedule-interval').hidden=!periodic;
+ f.elements.watch_delay.disabled=!watch;f.elements.drive_interval.disabled=!watch||!drive;f.elements.interval.disabled=!periodic;
+ const sides=[];if(local)sides.push('локальный диск');if(drive)sides.push('Google Drive');
+ $(prefix+'-auto-help').textContent=sides.length?'Отслеживание: '+sides.join(' и ')+'.'+(f.elements.mode.value==='bisync'?'':' Только источник.'):'Для отслеживания выберите локальный источник или Google Drive; в Bisync можно отслеживать обе стороны.';
 }
 function autoData(f,data){
- for(const key of ['watch_local','watch_drive','periodic'])data[key]=!!f.elements[key].checked;
- data.watch_delay=f.elements.watch_delay.value||10;data.drive_interval=f.elements.drive_interval.value||30;
+ data.trigger_mode=f.elements.trigger_mode.value||'schedule';
+ for(const [key,def,min,max] of [['watch_delay',10,5,300],['drive_interval',30,15,600],['interval',60,5,43200]]){
+  const field=f.elements[key],value=field.value,n=Number(value);
+  // Hidden fields must not prevent saving, but keep valid prior values for
+  // switching modes later. Active fields are validated by the form and API.
+  data[key]=field.disabled&&(!Number.isInteger(n)||n<min||n>max)?def:(value||def)
+ }
  return data
 }
 function modeHint(){$('mode-hint').textContent=modeDescription($('job-form').elements.mode.value);limitHint('job');autoUi('job')}
@@ -241,14 +259,13 @@ function batchRow(path,target,onRemove){
 }
 function renderBatch(){
  const f=$('batch-form'),list=$('batch-selected'),target=f.elements.target.value.trim();list.replaceChildren();
- const count=batchSources.length+Number(batchRootFiles);
- if(!count)list.append(el('div','empty','Выберите файлы в корне и/или папки.'));
- if(batchRootFiles)list.append(batchRow(batchRoot+' (только файлы)',target,()=>{batchRootFiles=false;renderBatch()}));
+ const count=batchSources.length;
+ if(!count)list.append(el('div','empty','Выберите одну или несколько папок.'));
  for(const path of batchSources){
   const destination=target?FolderPaths.join(target,FolderPaths.relative(path,batchRoot)):'';
   list.append(batchRow(path,destination,()=>{batchSources=batchSources.filter(p=>p!==path);renderBatch()}));
  }
- $('batch-sources').textContent=count?'Выбрать файлы и папки ('+count+')':'Выбрать файлы и папки';
+ $('batch-sources').textContent=count?'Выбрать папки ('+count+')':'Выбрать папки';
  $('batch-clear').disabled=!count||batchSaving;
  $('batch-submit').disabled=!count||!target||batchSaving;
  $('batch-submit').textContent=batchSaving?'Создаём…':'Создать задания ('+count+')';
@@ -257,15 +274,14 @@ function renderBatch(){
 async function openBatch(root='',choose=false){
  if(batchSaving)return;
  const f=$('batch-form');f.reset();setAuto('batch');$('batch-limits').open=false;batchRoot=root||(state.remotes[0]?state.remotes[0].name+':':roots()[0])||'';
- batchSources=[];batchRootFiles=false;$('batch-error').hidden=true;renderBatch();$('batch-dialog').showModal();
+ batchSources=[];$('batch-error').hidden=true;renderBatch();$('batch-dialog').showModal();
  if(choose)await browse('batch_sources',batchRoot);
 }
 function renderPending(){
  const list=$('browse-picked');list.replaceChildren();
- const selected=pendingSources.length>0||pendingRootFiles;
- $('browse-root-files').checked=pendingRootFiles;
+ const selected=pendingSources.length>0;
  for(const path of pendingSources)list.append(batchRow(path,'',()=>{pendingSources=pendingSources.filter(p=>p!==path);renderPending()}));
- $('browse-count').textContent='Папок: '+pendingSources.length+' / 30'+(pendingRootFiles?' · Файлы в корне':'');
+ $('browse-count').textContent='Папок: '+pendingSources.length+' / 30';
  $('browse-root').disabled=selected;
  $('browse-clear').disabled=!selected;
  $('browse-select').disabled=!selected||!browsePath;
@@ -275,23 +291,23 @@ async function browse(field,value){
  browseField=field;const multi=field==='batch_sources';const available=roots();const select=$('browse-root');
  select.replaceChildren(...available.map(r=>{const o=el('option','',r);o.value=r;return o}));
  let p=value||available[0];if(!p)throw Error('Нет доступных каталогов.');
- if(multi){pendingSources=batchSources.slice();pendingRootFiles=batchRootFiles;pendingRoot=batchRoot||rootFor(p)||available[0];p=pendingRoot}
- select.value=rootFor(p)||available[0];select.disabled=multi&&(pendingSources.length>0||pendingRootFiles);
+ if(multi){pendingSources=batchSources.slice();pendingRoot=batchRoot||rootFor(p)||available[0];p=pendingRoot}
+ select.value=rootFor(p)||available[0];select.disabled=multi&&pendingSources.length>0;
  $('browse-multi').hidden=!multi;$('browse-select').hidden=!field;$('browse-select').textContent=multi?'Выбрать отмеченное':'Выбрать каталог';
  $('browse-dialog').showModal();await loadDirs(p);
 }
 async function loadDirs(path){
  const request=++browseRequest,multi=browseField==='batch_sources';browsePath='';
  $('browse-path').value=path;$('browse-list').replaceChildren(el('div','empty','Загрузка…'));
- $('browse-select').disabled=true;$('mkdir-submit').disabled=true;$('browse-root-files').disabled=true;
+ $('browse-select').disabled=true;$('mkdir-submit').disabled=true;
  try{
-  if(multi&&(pendingSources.length||pendingRootFiles)&&rootFor(path)!==pendingRoot)throw Error('Сначала очистите выбор, чтобы сменить хранилище.');
+  if(multi&&pendingSources.length&&rootFor(path)!==pendingRoot)throw Error('Сначала очистите выбор, чтобы сменить хранилище.');
   const d=await api('dirs?path='+encodeURIComponent(path));
   if(request!==browseRequest||!$('browse-dialog').open)return;
   const root=rootFor(d.path);if(!root)throw Error('Каталог вне доступных хранилищ.');
-  if(multi&&(pendingSources.length||pendingRootFiles)&&root!==pendingRoot)throw Error('Сначала очистите выбор, чтобы сменить хранилище.');
+  if(multi&&pendingSources.length&&root!==pendingRoot)throw Error('Сначала очистите выбор, чтобы сменить хранилище.');
   browsePath=d.path;$('browse-path').value=d.path;$('browse-root').value=root;
-  if(multi&&!pendingSources.length&&!pendingRootFiles)pendingRoot=root;
+  if(multi&&!pendingSources.length)pendingRoot=root;
   const list=$('browse-list');list.replaceChildren();if(!d.dirs.length)list.append(el('div','empty','Нет подкаталогов.'));
   for(const n of d.dirs){
    const path=FolderPaths.join(d.path,n),open=btn('📁 '+n,()=>loadDirs(path),'secondary');
@@ -304,7 +320,7 @@ async function loadDirs(path){
    row.append(check,open);list.append(row);
   }
   if(d.truncated)list.append(el('div','empty','Показаны первые 2000 каталогов.'));
-  $('browse-select').disabled=false;$('mkdir-submit').disabled=false;if(multi){$('browse-root-files').disabled=false;renderPending()}
+  $('browse-select').disabled=false;$('mkdir-submit').disabled=false;if(multi)renderPending()
  }catch(e){
   if(request!==browseRequest||!$('browse-dialog').open)return;
   $('browse-list').replaceChildren(diagnostic(el('div','empty notice error'),e.message));if(multi)renderPending();throw e
@@ -313,19 +329,18 @@ async function loadDirs(path){
 $('drive-open').onclick=()=>safe(()=>openSetup());
 $('local-open').onclick=()=>safe(()=>browse(null,state.roots[0]));
 $('import-open').onclick=()=>{$('import-form').reset();$('import-dialog').showModal()};
-$('job-new').onclick=()=>openJob();
-$('batch-new').onclick=()=>safe(()=>openBatch());
+$('job-new').onclick=()=>chooseJobKind();
 $('batch-sources').onclick=()=>safe(()=>browse('batch_sources',batchRoot));
 $('batch-target').onclick=()=>safe(()=>browse('batch_target',$('batch-form').elements.target.value||state.roots[0]));
-$('batch-clear').onclick=()=>{batchSources=[];batchRootFiles=false;renderBatch()};
+$('batch-clear').onclick=()=>{batchSources=[];renderBatch()};
 $('batch-form').elements.target.oninput=renderBatch;
 $('batch-form').elements.mode.onchange=renderBatch;
 $('batch-dialog').addEventListener('cancel',e=>{if(batchSaving)e.preventDefault()});
 $('batch-form').onsubmit=e=>{
- e.preventDefault();if(batchSaving||(!batchSources.length&&!batchRootFiles))return;
+ e.preventDefault();if(batchSaving||!batchSources.length)return;
  const f=e.currentTarget,data=autoData(f,Object.fromEntries(new FormData(f)));
- data.target=data.target.trim();data.source_root=batchRoot;data.sources=batchSources.slice();data.root_files=batchRootFiles;
- if(!confirm('Создать '+(data.sources.length+Number(data.root_files))+' заданий и недостающие папки назначения? Файлы пока не синхронизируются.'))return;
+ data.target=data.target.trim();data.source_root=batchRoot;data.sources=batchSources.slice();
+ if(!confirm('Создать '+data.sources.length+' заданий и недостающие папки назначения? Файлы пока не синхронизируются.'))return;
  batchSaving=true;$('batch-error').hidden=true;renderBatch();
  for(const control of f.querySelectorAll('input,select,button'))control.disabled=true;
  safe(async()=>{
@@ -340,7 +355,7 @@ $('batch-form').onsubmit=e=>{
 $('job-form').elements.mode.onchange=modeHint;
 $('job-form').elements.source.oninput=()=>autoUi('job');
 $('job-form').elements.target.oninput=()=>autoUi('job');
-for(const prefix of ['job','batch'])for(const key of ['watch_local','watch_drive','periodic'])$(prefix+'-form').elements[key].onchange=()=>autoUi(prefix);
+for(const prefix of ['job','batch'])$(prefix+'-form').elements.trigger_mode.onchange=()=>autoUi(prefix);
 $('job-form').elements.max_delete.oninput=()=>limitHint('job');
 $('batch-form').elements.max_delete.oninput=()=>limitHint('batch');
 $('log-close').onclick=()=>{logId=null;$('log-panel').hidden=true};
@@ -349,12 +364,11 @@ document.querySelectorAll('.browse').forEach(b=>b.onclick=()=>safe(()=>browse(b.
 $('browse-root').onchange=()=>safe(()=>loadDirs($('browse-root').value));
 $('browse-go').onclick=()=>safe(()=>loadDirs($('browse-path').value));
 $('browse-up').onclick=()=>safe(()=>{const base=$('browse-root').value;if(!browsePath)return loadDirs(base);if(browsePath===base)return;const p=browsePath.lastIndexOf('/');let parent=p<0?base:browsePath.slice(0,p);if(parent!==base&&!parent.startsWith(FolderPaths.prefix(base)))parent=base;return loadDirs(parent)});
-$('browse-root-files').onchange=()=>{pendingRootFiles=$('browse-root-files').checked;renderPending()};
-$('browse-clear').onclick=()=>{pendingSources=[];pendingRootFiles=false;pendingRoot=$('browse-root').value;renderPending()};
+$('browse-clear').onclick=()=>{pendingSources=[];pendingRoot=$('browse-root').value;renderPending()};
 $('browse-dialog').addEventListener('close',()=>{browseRequest++});
 $('browse-select').onclick=()=>{
  if(!browsePath)return;
- if(browseField==='batch_sources'){batchRoot=pendingRoot;batchSources=pendingSources.slice();batchRootFiles=pendingRootFiles;renderBatch()}
+ if(browseField==='batch_sources'){batchRoot=pendingRoot;batchSources=pendingSources.slice();renderBatch()}
  else if(browseField==='batch_target'){$('batch-form').elements.target.value=browsePath;renderBatch()}
  else if(browseField){$('job-form').elements[browseField].value=browsePath;autoUi('job')}
  $('browse-dialog').close();

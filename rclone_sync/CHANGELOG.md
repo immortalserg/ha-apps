@@ -1,3 +1,11 @@
+# 0.4.1
+
+- Add a dedicated app icon, store logo and matching web interface/favicon.
+
+- New job chooser with two workflows: synchronize an entire folder with exclusions, or select one or several individual folders.
+- Replace independent trigger checkboxes with an explicit three-way choice: track changes, schedule only, or both. Automatically select supported detectors for the synchronization direction and show only applicable intervals.
+- Preserve the existing safe first-run workflow, server-side trigger validation and legacy job compatibility.
+
 # 0.4.0
 
 - Default storage sync creates one full-root job, including future files and folders. Exclude individual files or entire folders using a web picker or literal relative paths. Apply exclusions on both sides and require a new preview and Bisync initialization when filters change.

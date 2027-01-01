@@ -1,3 +1,8 @@
+# 0.5.3
+
+- Recognize Google Drive download policy denials when Bisync wraps its abort summary in ANSI terminal colors, and retry with safe exact-path exclusions instead of stopping on the known denial.
+- Create and persist Google document browser links before ordinary file transfers; a failed download no longer prevents creating these links. Remove stale owned links only after a successful transfer.
+
 # 0.5.2
 
 - Choose Office export or browser links for native Google documents in whole-folder and selected-folder jobs. Browser links are local HTML files, independent of Insync or a platform-specific shortcut handler.

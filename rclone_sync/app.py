@@ -1326,7 +1326,12 @@ class Controller:
                         if not isinstance(event, dict):
                             raise ValueError()
                         obj = event.get("object")
-                        message = event.get("msg", "")
+                        # Bisync embeds ANSI colors even in --use-json-log. Strip
+                        # formatting from messages (not object paths) before policy
+                        # matching. Otherwise a colored abort summary looks unrelated.
+                        message = clean_log(str(event.get("msg", ""))).strip()
+                        event["msg"] = message
+                        event["level"] = str(event.get("level", "")).casefold()
                         out.write(f"{event.get('time', '')} {str(event.get('level', '')).upper()}: "
                                   + (str(obj) + ": " if obj else "") + str(message) + "\n")
                         denied = blocked_object(event)
@@ -1343,7 +1348,11 @@ class Controller:
                     except (ValueError, TypeError, AttributeError):
                         out.write(line)
                     out.flush()
-        return p.wait(), set() if unrelated_error else blocked
+        code = p.wait()
+        if code and blocked and unrelated_error:
+            out.write("Обнаружен запрет скачивания, но есть и другая ошибка; автоматический повтор остановлен.\n")
+            out.flush()
+        return code, set() if unrelated_error else blocked
 
     def worker(self, j, kind):
         ident = j["id"]
@@ -1381,6 +1390,19 @@ class Controller:
                 if kind == "preview":
                     for entry in link_plan.values():
                         log("План Google-ссылки: " + entry["path"])
+                elif local_links is not None:
+                    # Native document links only depend on a successful metadata
+                    # listing, not on other file downloads. Persist newly created
+                    # links before the regular transfer; defer stale-link deletion
+                    # until that transfer completes successfully.
+                    if self.cancelled:
+                        raise ValueError("Cancelled.")
+                    links = apply_plan(local_links, link_plan, j, log, prune=False)
+                    j["doc_links"] = links
+                    with self.lock:
+                        self.jobs[ident]["doc_links"] = links
+                        self.save()
+                    log("Google Документы: доступно ссылок (" + str(len(link_plan)) + ").")
                 if j.get("blocked_files"):
                     log("Автоматически пропущены (запрет скачивания): " + ", ".join(j["blocked_files"]))
                 # A dry run never touches the production bisync listing database.

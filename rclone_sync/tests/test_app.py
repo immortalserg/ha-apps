@@ -702,6 +702,22 @@ class RcloneSyncTests(unittest.TestCase):
             with patch.object(self.app,"command",return_value=command_for([event,other])):
                 code,denied=self.c.transfer_attempt(j,"run",None,out,True)
             self.assertEqual((code,denied),(1,set()))
+            # Real Bisync JSON contains ANSI sequences even in its structured
+            # messages; the web journal previously hid these from the user.
+            msg = ("Failed to copy: failed to open source object: open file failed: "
+                   "use the --drive-acknowledge-abuse flag to download this file: "
+                   "googleapi: Error 403: This file has been identified as malware or spam "
+                   "and cannot be downloaded., cannotDownloadAbusiveFile")
+            events = [
+                dict(level="error", object="hoptodesk.apk", msg=msg),
+                dict(level="error", msg="\x1b[31mBisync critical error: "+msg+"\x1b[0m"),
+                dict(level="error", msg="\x1b[31mBisync aborted. Must run --resync to recover.\x1b[0m"),
+                dict(level="notice", msg="Failed to bisync with 2 errors: last error was: bisync aborted"),
+            ]
+            with patch.object(self.app,"command",return_value=command_for(events)):
+                self.assertEqual(self.c.transfer_attempt(j,"run",None,out,True),(1,{"hoptodesk.apk"}))
+            with patch.object(self.app,"command",return_value=command_for(events+[dict(level="ERROR",msg="\x1b[31mNo space left on device\x1b[0m")])):
+                self.assertEqual(self.c.transfer_attempt(j,"run",None,out,True),(1,set()))
 
     def test_automatic_skip_copy_preserves_existing_and_persists(self):
         j=self.job("copy")
@@ -804,6 +820,77 @@ class RcloneSyncTests(unittest.TestCase):
         self.assertEqual((self.target/"ordinary.xlsx").read_text(),"binary")
         self.assertFalse((self.target/"local.google.html").exists())
         self.assertFalse((self.target/"prior.gdsheet").exists())
+
+    def test_links_created_and_persisted_even_if_transfer_fails(self):
+        j=self.job("copy")
+        # Use a mocked native-document listing with a real local filesystem.
+        j.update(mode="sync",google_docs="links",link_history=True)
+        old_entries=[dict(Path="Old.link.html",ID="old",IsDir=False)]
+        j["doc_links"]=self.app.apply_plan(self.target,self.app.build_plan(self.target,old_entries,j),j,lambda _:None)
+        self.c.save()
+        (self.source/"regular.txt").write_text("ordinary file")
+        def plan(job, paths, log):
+            return str(self.target),self.app.build_plan(self.target,[dict(Path="New.link.html",ID="new",IsDir=False)],job)
+        calls=[]
+        def attempt(job,kind,work,out,structured):
+            calls.append(kind)
+            self.assertEqual((self.target/"New.google.html").exists(),kind!="preview")
+            return (0 if kind == "preview" else 1),set()
+        with patch.object(self.c,"google_link_plan",side_effect=plan),patch.object(self.c,"transfer_attempt",side_effect=attempt):
+            self.assertEqual(self.run_job(j,"preview")["status"],"preview_ok",self.c.tail(j["id"]))
+            self.assertFalse((self.target/"New.google.html").exists())
+            result=self.run_job(j,"run")
+            self.assertEqual(result["status"],"error",self.c.tail(j["id"]))
+        self.assertEqual(calls,["preview","run"])
+        self.assertIn("id=new",(self.target/"New.google.html").read_text())
+        self.assertTrue((self.target/"Old.google.html").exists())
+        self.assertEqual(len(self.app.Controller().get(j["id"])["doc_links"]),2)
+        # On next successful transfer the previously deferred cleanup runs.
+        with patch.object(self.c,"google_link_plan",side_effect=plan),patch.object(self.c,"transfer_attempt",return_value=(0,set())):
+            self.assertEqual(self.run_job(j,"preview")["status"],"preview_ok")
+            self.assertEqual(self.run_job(j,"run")["status"],"success",self.c.tail(j["id"]))
+        self.assertTrue((self.target/"New.google.html").exists())
+        self.assertFalse((self.target/"Old.google.html").exists())
+
+    def test_bisync_colored_denial_retries_and_links_remain_local(self):
+        if "--resync-mode" not in subprocess.run([self.app.RCLONE,"bisync","--help"],capture_output=True,text=True).stdout:
+            self.skipTest("Test requires a recent rclone with --resync-mode")
+        j=self.job("bisync")
+        j.update(google_docs="links",link_history=True)
+        self.c.prepare_markers(j["id"])
+        (self.source/"hoptodesk.apk").write_text("cloud")
+        (self.target/"hoptodesk.apk").write_text("local existing")
+        (self.source/"normal.txt").write_text("ordinary")
+        def plan(job,paths,log):
+            return str(self.target),self.app.build_plan(self.target,[dict(Path="Sheet.link.html",ID="sheet",IsDir=False)],job)
+        events=[dict(level="error",object="hoptodesk.apk",msg="Failed to copy: googleapi: Error 403 cannotDownloadAbusiveFile"),
+                dict(level="error",msg="\x1b[31mBisync critical error: cannotDownloadAbusiveFile\x1b[0m"),
+                dict(level="error",msg="\x1b[31mBisync aborted. Must run --resync to recover.\x1b[0m")]
+        original=self.app.command
+        attempts=[]
+        def command(args):
+            if args[0]=="bisync" and "--dry-run" not in args:
+                attempts.append(args)
+                if len(attempts)==1:
+                    self.assertTrue((self.target/"Sheet.google.html").exists())
+                    return [sys.executable,"-c","import sys; print("+repr("\n".join(json.dumps(e) for e in events))+"); sys.exit(7)"]
+            return original(args)
+        with patch.object(self.c,"drive_paths",return_value=[("source","google:","google",True)]), \
+             patch.object(self.c,"drive_preflight"),patch.object(self.c,"google_link_plan",side_effect=plan), \
+             patch.object(self.app,"command",side_effect=command):
+            self.assertEqual(self.run_job(j,"preview")["status"],"preview_ok",self.c.tail(j["id"]))
+            self.assertFalse((self.target/"Sheet.google.html").exists())
+            result=self.run_job(j,"initialize")
+        self.assertEqual(result["status"],"success",self.c.tail(j["id"]))
+        self.assertEqual(len(attempts),2)
+        self.assertTrue(result["initialized"])
+        self.assertEqual(result["blocked_files"],["hoptodesk.apk"])
+        self.assertEqual((self.target/"hoptodesk.apk").read_text(),"local existing")
+        self.assertEqual((self.source/"hoptodesk.apk").read_text(),"cloud")
+        self.assertEqual((self.target/"normal.txt").read_text(),"ordinary")
+        self.assertFalse((self.source/"Sheet.google.html").exists())
+        self.assertIn("id=sheet",(self.target/"Sheet.google.html").read_text())
+        self.assertIn("ПРОПУЩЕН: hoptodesk.apk",self.c.tail(j["id"]))
 
     def test_real_bisync_browser_links_are_only_local_projections(self):
         if "--resync-mode" not in subprocess.run([self.app.RCLONE,"bisync","--help"],capture_output=True,text=True).stdout:

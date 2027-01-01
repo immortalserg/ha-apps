@@ -101,7 +101,7 @@ def build_plan(root, entries, job):
             raise ValueError("Не удалось подобрать имя для ссылки Google Drive.")
     return plan
 
-def apply_plan(root, plan, job, log):
+def apply_plan(root, plan, job, log, prune=True):
     """Only create new files or reuse identical ones; never overwrite a local file."""
     root = Path(root)
     old = job.get("doc_links", {})
@@ -123,7 +123,7 @@ def apply_plan(root, plan, job, log):
     current_paths = {v["path"] for v in result.values()}
     # A locally deleted link is regenerated on the next run. A deleted/renamed
     # cloud document can remove only a pointer this app created and left intact.
-    if job["mode"] != "copy":
+    if prune and job["mode"] != "copy":
         for key, entry in old.items():
             if entry.get("path") in current_paths or not entry.get("owned") or not in_scope(entry.get("path"), job):
                 continue

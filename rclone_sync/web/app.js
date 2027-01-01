@@ -1,7 +1,7 @@
 'use strict';
 const $=id=>document.getElementById(id);
 let state={jobs:[],remotes:[],roots:[],active:null,setup:null}, logId=null, browseField=null, browsePath='', refreshing=false;
-let setupKey='', editingRemote=null, providers=[], setupSubmitting=false;
+let setupKey='', editingRemote=null, providers=[], setupSubmitting=false, oauthWatch=null;
 const REDIRECT_ORIGIN_KEY='rclone-sync.google-oauth-origin';
 function redirectPreference(){try{return localStorage.getItem(REDIRECT_ORIGIN_KEY)||''}catch{return ''}}
 function rememberRedirect(uri){try{localStorage.setItem(REDIRECT_ORIGIN_KEY,new URL(uri).origin)}catch{}}
@@ -115,6 +115,28 @@ $('drive-form').onsubmit=e=>{
  f.hidden=true;$('setup-stage').hidden=false;$('setup-stage').replaceChildren(el('p','muted','Подготовка подключения…'));setupKey='';
  setupRequest(direct?'setup/google-web':'setup/start',data).then(ok=>{if(!ok){f.hidden=false;}})
 };
+function stopOAuthWatch(){if(oauthWatch!==null){clearInterval(oauthWatch);oauthWatch=null}}
+// Best-effort recovery of a same-origin popup if HA rejected the redirect.
+// Browsers may sever the reference at Google; the paste form is always available.
+function openWebOAuth(event,s){
+ let authorization,redirect,expected;
+ try{authorization=new URL(s.auth_url);redirect=authorization.searchParams.get('redirect_uri');expected=authorization.searchParams.get('state');if(authorization.protocol!=='https:'||authorization.hostname!=='accounts.google.com'||!redirect||!expected)return;if(new URL(redirect).origin!==location.origin)return;}catch{return;}
+ let popup;
+ try{popup=window.open('about:blank','_blank');if(!popup)return;popup.opener=null;popup.location.replace(authorization.href);}catch{try{popup?.close()}catch{}return;}
+ event.preventDefault();stopOAuthWatch();
+ const start=Date.now();
+ oauthWatch=setInterval(()=>{
+  if(!state.setup||state.setup.id!==s.id||state.setup.phase!=='web_oauth'||Date.now()-start>900000){stopOAuthWatch();return;}
+  try{
+   if(popup.closed){stopOAuthWatch();return;}
+   const uri=popup.location.href;
+   if(!RedirectURI.matchesReturn(uri,redirect,expected))return;
+   stopOAuthWatch();
+   if(setupSubmitting)return;
+   setupRequest('setup/web-callback',{id:s.id,url:uri}).then(ok=>{if(ok&&state.setup?.phase==='done'){try{popup.close()}catch{}}});
+  }catch{/* Still on a cross-origin Google page; do not inspect anything else. */}
+ },500);
+}
 function renderSetup(s){
  if(!s)return;
  const key=JSON.stringify(s);if(key===setupKey)return;setupKey=key;
@@ -141,12 +163,13 @@ function renderSetup(s){
   f.onsubmit=e=>{e.preventDefault();next.disabled=true;setupRequest('setup/answer',{id:s.id,value:input.value}).finally(()=>{next.disabled=false})};target.append(f);return;
  }
  if(s.phase==='oauth'||s.phase==='web_oauth'){
-  target.append(el('p','',s.phase==='web_oauth'?'Откройте страницу Google, войдите и предоставьте доступ. После возврата закройте новую вкладку.':'Откройте страницу провайдера и разрешите доступ. Когда браузер перейдёт на локальный адрес 127.0.0.1:53682 (страница может не открыться), скопируйте полный адрес из адресной строки и вставьте ниже. Не отправляйте его никому.'));
-  const a=el('a','oauth-link','Войти и разрешить доступ');a.href=s.auth_url;a.target='_blank';a.rel='noopener noreferrer';target.append(a);
-  if(s.phase==='oauth'){
-   const f=el('form');const label=el('label','','Адрес возврата из браузера');const input=el('input');input.type='url';input.required=true;input.autocomplete='off';input.placeholder='http://127.0.0.1:53682/?code=…&state=…';label.append(input);f.append(label);const next=el('button','','Завершить подключение');next.type='submit';f.append(next);
-   f.onsubmit=e=>{e.preventDefault();next.disabled=true;setupRequest('setup/callback',{id:s.id,url:input.value}).finally(()=>{next.disabled=false})};target.append(f)
-  }
+  const web=s.phase==='web_oauth';
+  target.append(el('p','',web?'Откройте страницу Google, войдите и предоставьте доступ. Приложение попытается завершить подключение автоматически.':'Откройте страницу провайдера и разрешите доступ. Когда браузер перейдёт на локальный адрес 127.0.0.1:53682 (страница может не открыться), скопируйте полный адрес из адресной строки и вставьте ниже. Не отправляйте его никому.'));
+  const a=el('a','oauth-link','Войти и разрешить доступ');a.href=s.auth_url;a.target='_blank';a.rel='noopener noreferrer';
+  if(web)a.addEventListener('click',event=>openWebOAuth(event,s));target.append(a);
+  if(web)target.append(el('div','hint','Если после входа Home Assistant показывает 401: Unauthorized, не закрывайте вкладку. Скопируйте её полный адрес (с code и state) из адресной строки и вставьте ниже. Не публикуйте этот адрес. Это завершит авторизацию через действующий сеанс приложения.'));
+  const f=el('form');const label=el('label','',web?'Адрес возврата при ошибке 401':'Адрес возврата из браузера');const input=el('input');input.type='url';input.required=true;input.autocomplete='off';input.spellcheck=false;input.placeholder=web?'https://…/oauth-callback?state=…&code=…':'http://127.0.0.1:53682/?code=…&state=…';label.append(input);f.append(label);const next=el('button','','Завершить подключение');next.type='submit';f.append(next);
+  f.onsubmit=e=>{e.preventDefault();next.disabled=true;stopOAuthWatch();setupRequest(web?'setup/web-callback':'setup/callback',{id:s.id,url:input.value}).finally(()=>{next.disabled=false})};target.append(f)
  }
 }
 async function closeSetup(){
@@ -154,7 +177,7 @@ async function closeSetup(){
   if(!confirm('Прервать подключение хранилища?'))return;
   await api('setup/cancel',{id:state.setup.id});await refresh();
  }
- $('drive-dialog').close();$('drive-form').reset();
+ stopOAuthWatch();$('drive-dialog').close();$('drive-form').reset();
 }
 $('setup-close').onclick=()=>safe(closeSetup);
 $('setup-form-cancel').onclick=()=>safe(closeSetup);

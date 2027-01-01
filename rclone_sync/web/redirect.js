@@ -34,7 +34,17 @@
     try { return normalize(origin, pageUrl); }
     catch { return current(pageUrl).href; }
   }
-  const api = { current, normalize, preferred };
+  function matchesReturn(value, redirect, state) {
+    try {
+      const actual = new URL(value), expected = new URL(redirect);
+      return actual.origin === expected.origin && actual.pathname === expected.pathname &&
+        !actual.username && !actual.password && !actual.hash &&
+        actual.searchParams.getAll('state').length === 1 && actual.searchParams.get('state') === state &&
+        (actual.searchParams.getAll('code').length === 1 && !!actual.searchParams.get('code') ||
+         actual.searchParams.getAll('error').length === 1 && !!actual.searchParams.get('error'));
+    } catch { return false; }
+  }
+  const api = { current, normalize, preferred, matchesReturn };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.RedirectURI = api;
 })(globalThis);

@@ -179,6 +179,37 @@ class RcloneSyncTests(unittest.TestCase):
         s=self.c.setup.begin_web({"name":"tailscale-google","client_id":"test.apps.googleusercontent.com","client_secret":"fake-secret","redirect":uri})
         self.assertEqual(parse_qs(urlsplit(s["auth_url"]).query)["redirect_uri"],[uri])
         self.c.setup.cancel(s["id"])
+    def test_google_web_callback_recovery_after_ingress_401(self):
+        uri="https://home.example.ts.net/api/hassio_ingress/session/oauth-callback"
+        s=self.c.setup.begin_web({"name":"google-recovery","client_id":"test.apps.googleusercontent.com","client_secret":"fake-secret","redirect":uri})
+        sid=s["id"]
+        oauth_state=parse_qs(urlsplit(s["auth_url"]).query)["state"][0]
+        good=uri+"?state="+oauth_state+"&code=fake-code"
+        invalid=[
+            good.replace("home.example.ts.net","evil.example.ts.net"),
+            good.replace("/oauth-callback","/different"),
+            uri+"?state=wrong&code=fake-code",
+            uri+"?state="+oauth_state,
+            good+"&state=other",
+            good+"&code=other",
+        ]
+        for url in invalid:
+            with self.assertRaises(ValueError): self.c.setup.paste_web_callback({"id":sid,"url":url})
+        self.assertEqual(self.c.setup.status()["phase"],"web_oauth")
+        with self.assertRaises(ValueError): self.c.setup.paste_web_callback({"id":"wrong","url":good})
+        response=io.BytesIO(json.dumps({"access_token":"fake-access","refresh_token":"fake-refresh","expires_in":3600,"token_type":"Bearer"}).encode())
+        with patch.object(self.app.urllib.request,"urlopen",return_value=response) as req:
+            result=self.c.setup.paste_web_callback({"id":sid,"url":good})
+            self.assertEqual(result["phase"],"done")
+            self.assertEqual(req.call_args.args[0].full_url,self.app.ConnectionWizard.GOOGLE_TOKEN)
+            body=parse_qs(req.call_args.args[0].data.decode())
+            self.assertEqual(body["redirect_uri"],[uri])
+            self.assertEqual(body["code"],["fake-code"])
+            self.assertEqual(self.c.setup.paste_web_callback({"id":sid,"url":good})["phase"],"done")
+            self.assertEqual(req.call_count,1)
+        self.assertNotIn("fake-access",json.dumps(self.c.snapshot()))
+        self.assertNotIn("fake-code",json.dumps(self.c.snapshot()))
+        self.assertEqual(self.c.remotes(),[dict(name="google-recovery",type="drive")])
     def test_google_web_oauth_callback(self):
         s=self.c.setup.begin_web({"name":"google-web","client_id":"test.apps.googleusercontent.com","client_secret":"supersecret","redirect":"https://ha.example.org/api/hassio_ingress/test/oauth-callback"})
         self.assertEqual(s["phase"],"web_oauth")

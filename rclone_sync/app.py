@@ -476,6 +476,45 @@ class ConnectionWizard:
                      redirect=redirect, auth_url=self.GOOGLE_AUTH + "?" + urlencode(params))
             return self.status()
 
+    def paste_web_callback(self, data):
+        """Recover the authorization code through the authenticated Ingress UI.
+
+        When Home Assistant rejects a cross-site redirect (401), the URL is still
+        present in the browser. Do not fetch it; validate its exact destination and
+        state, then use the existing server-side Google token exchange.
+        """
+        ident = data.get("id")
+        with self.ctrl.lock:
+            s = self.session
+            if not s or s["id"] != ident or s.get("kind") != "google_web":
+                raise ValueError("This Google authorization session is no longer active.")
+            # A normal redirect and the UI recovery can happen at the same time.
+            if s["phase"] in ("done", "exchanging", "error"):
+                return self.status()
+            s = self.check(ident, {"web_oauth"})
+            value = data.get("url", "")
+            if not isinstance(value, str) or not value.strip() or len(value) > 16000:
+                raise ValueError("Paste the complete Google return URL.")
+            try:
+                p = urlsplit(value.strip())
+                expected = urlsplit(s["redirect"])
+                q = parse_qs(p.query, max_num_fields=40)
+            except ValueError:
+                raise ValueError("Invalid Google return URL.")
+            if (p.scheme != expected.scheme or p.netloc != expected.netloc or
+                    p.path != expected.path or p.fragment or
+                    q.get("state") != [s["state"]] or
+                    not (len(q.get("code", [])) == 1 or len(q.get("error", [])) == 1)):
+                raise ValueError("Return URL does not match the registered Redirect URI or this authorization session. Copy the full browser URL including state and code.")
+        try:
+            self.web_callback(q)
+        except ValueError:
+            with self.ctrl.lock:
+                if self.session and self.session["id"] == ident and self.session["phase"] in ("done", "exchanging", "error"):
+                    return self.status()
+            raise
+        return self.status()
+
     def web_callback(self, query):
         with self.ctrl.lock:
             s = self.session
@@ -932,6 +971,7 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/setup/google-web": self.send(200, c.setup.begin_web(data)); return
             elif path == "/api/setup/answer": self.send(200, c.setup.answer(data)); return
             elif path == "/api/setup/callback": self.send(200, c.setup.paste_callback(data)); return
+            elif path == "/api/setup/web-callback": self.send(200, c.setup.paste_web_callback(data)); return
             elif path == "/api/setup/cancel": c.setup.cancel(data.get("id"))
             elif path == "/api/mkdir": self.send(200, {"path": c.mkdir(data.get("path"),data.get("name"))}); return
             elif path == "/api/drive": c.add_drive(data)

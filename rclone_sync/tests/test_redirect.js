@@ -19,3 +19,12 @@ test('Google invalid redirect addresses are rejected', () => {
     for(const url of ['http://home.tailnet.ts.net','https://192.168.1.50','https://[fd00::1]','https://host','https://home.tailnet.ts.net/?open=1','https://user:pass@home.tailnet.ts.net','https://home.tailnet.ts.net/wrong-path']) assert.throws(()=>redirects.normalize(url,page),url);
     assert.equal(redirects.normalize('http://127.0.0.1:8123',page),'http://127.0.0.1:8123'+path);
 });
+test('callback recovery reads only the registered return address and state', () => {
+    const uri = 'https://home.example.ts.net' + path;
+    assert.equal(redirects.matchesReturn(uri+'?state=expected&code=example',uri,'expected'),true);
+    assert.equal(redirects.matchesReturn(uri+'?state=other&code=example',uri,'expected'),false);
+    assert.equal(redirects.matchesReturn(uri+'?state=expected',uri,'expected'),false);
+    assert.equal(redirects.matchesReturn(uri+'?state=expected&state=other&code=example',uri,'expected'),false);
+    assert.equal(redirects.matchesReturn(uri.replace('home.example.ts.net','other.example.ts.net')+'?state=expected&code=example',uri,'expected'),false);
+    assert.equal(redirects.matchesReturn(uri.replace('/oauth-callback','/another')+'?state=expected&code=example',uri,'expected'),false);
+});

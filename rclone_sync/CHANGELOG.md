@@ -1,3 +1,10 @@
+# 0.2.3
+
+- Recover Google Web OAuth when Home Assistant Ingress refuses the cross-site callback with HTTP 401.
+- Add a browser-only fallback: paste the complete return URL into the authenticated app; validate the registered redirect URI and OAuth state before exchanging the code.
+- Attempt same-origin popup recovery when the browser permits, without weakening Ingress authentication or exposing a port.
+- Add callback validation, race safety and recovery tests.
+
 # 0.2.2
 
 - Editable Google Web Client redirect URI; enter either a full callback URL or an HTTPS domain such as Tailscale.

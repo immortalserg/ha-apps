@@ -1,4 +1,6 @@
 import os
+import io
+from urllib.parse import urlsplit, parse_qs
 import subprocess
 import importlib.util
 import tempfile
@@ -27,6 +29,9 @@ class RcloneSyncTests(unittest.TestCase):
         self.c = self.app.Controller()
     def tearDown(self):
         self.c.stop()
+        if self.c.setup.busy():
+            self.c.setup.cancel(self.c.setup.status()["id"])
+            self.wait_setup({"error","done"})
         self.wait()
         self.temp.cleanup()
     def wait(self):
@@ -119,6 +124,65 @@ class RcloneSyncTests(unittest.TestCase):
         self.assertEqual(self.run_job(j,"run")["status"],"success",self.c.tail(j["id"]))
         self.assertTrue((self.source/"later-target.txt").exists())
         self.assertTrue((self.target/"later-source.txt").exists())
+    def wait_setup(self, phases, seconds=20):
+        end=time.time()+seconds
+        while time.time()<end:
+            s=self.c.setup.status()
+            if s and s["phase"] in phases: return s
+            time.sleep(.1)
+        self.fail(f"Wizard did not reach {phases}: {self.c.setup.status()}")
+    def test_web_wizard_non_oauth_remote(self):
+        providers=self.c.setup.providers()
+        self.assertIn("alias",[p["name"] for p in providers])
+        s=self.c.setup.begin({"name":"alias-web","backend":"alias"})
+        s=self.wait_setup({"question","error","done"})
+        self.assertEqual(s["phase"],"question",s)
+        self.assertEqual(s["question"]["name"],"remote")
+        self.c.setup.answer({"id":s["id"],"value":str(self.source)})
+        # rclone versions may have a separate advanced-settings prompt.
+        for _ in range(10):
+            s=self.wait_setup({"question","done","error"})
+            if s["phase"]!="question": break
+            self.c.setup.answer({"id":s["id"],"value":s["question"]["default"]})
+        self.assertEqual(s["phase"],"done",s)
+        self.assertEqual(self.c.remotes(),[dict(name="alias-web",type="alias")])
+        self.assertFalse(any(self.app.DATA.glob("setup-*")))
+    def test_native_google_oauth_link_without_login(self):
+        s=self.c.setup.begin({"name":"google-native","backend":"drive"})
+        try:
+            s=self.wait_setup({"oauth","question","error"})
+            self.assertEqual(s["phase"],"oauth",s)
+            self.assertEqual(urlsplit(s["auth_url"]).hostname,"accounts.google.com")
+            self.assertNotIn("token",json.dumps(s))
+            with self.assertRaises(ValueError):
+                self.c.setup.paste_callback({"id":s["id"],"url":"http://127.0.0.1:53682/?code=fake&state=wrong"})
+            with self.assertRaises(ValueError): self.c.start(self.job()["id"],"preview")
+        finally:
+            st=self.c.setup.status()
+            if st and self.c.setup.busy(): self.c.setup.cancel(st["id"])
+            self.wait_setup({"error","done"})
+        self.assertEqual(self.c.remotes(),[])
+    def test_google_web_oauth_callback(self):
+        s=self.c.setup.begin_web({"name":"google-web","client_id":"test.apps.googleusercontent.com","client_secret":"supersecret","redirect":"https://ha.example.org/api/hassio_ingress/test/oauth-callback"})
+        self.assertEqual(s["phase"],"web_oauth")
+        self.assertNotIn("supersecret",json.dumps(s))
+        state=parse_qs(urlsplit(s["auth_url"]).query)["state"]
+        with self.assertRaises(ValueError): self.c.setup.web_callback({"state":["wrong"],"code":["c"]})
+        response=io.BytesIO(json.dumps({"access_token":"fake-access","refresh_token":"fake-refresh","expires_in":3600,"token_type":"Bearer"}).encode())
+        with patch.object(self.app.urllib.request,"urlopen",return_value=response) as req:
+            self.c.setup.web_callback({"state":state,"code":["fake-code"]})
+            self.assertEqual(req.call_args.args[0].full_url,self.app.ConnectionWizard.GOOGLE_TOKEN)
+        self.assertEqual(self.c.setup.status()["phase"],"done")
+        self.assertEqual(self.c.remotes(),[dict(name="google-web",type="drive")])
+        self.assertNotIn("fake-access",json.dumps(self.c.snapshot()))
+    def test_mkdir_inside_browser_paths(self):
+        path=self.c.mkdir(str(self.source),"new folder")
+        self.assertTrue(Path(path).is_dir())
+        with self.assertRaises(ValueError): self.c.mkdir(str(self.source),"../outside")
+        self.c.import_config("[local-test]\ntype = alias\nremote = "+str(self.target)+"\n")
+        result=self.c.mkdir("local-test:","cloud folder")
+        self.assertEqual(result,"local-test:cloud folder")
+        self.assertTrue((self.target/"cloud folder").is_dir())
     def test_interrupted_job_disabled(self):
         j=self.job("bisync")
         self.c.get(j["id"]).update(status="running",enabled=True,initialized=True,previewed=True)

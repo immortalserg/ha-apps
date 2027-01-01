@@ -4,6 +4,9 @@ import contextlib
 import json
 import os
 import re
+import secrets
+import urllib.request
+import urllib.error
 import signal
 import shutil
 import tempfile
@@ -14,7 +17,7 @@ import uuid
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlsplit, parse_qs
+from urllib.parse import urlsplit, parse_qs, urlencode
 
 DATA = Path(os.environ.get("RCLONE_SYNC_DATA", "/data"))
 ROOTS = [Path(p).resolve() for p in os.environ.get("RCLONE_SYNC_ROOTS", "/share:/media").split(":")]
@@ -106,6 +109,399 @@ def log_path(job_id):
         raise ValueError("Invalid job ID.")
     return DATA / "logs" / (job_id + ".log")
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+def local_opener():
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+
+
+def option_text(value):
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    return str(value)
+
+
+class ConnectionWizard:
+    """One transactional rclone configuration session; never expose tokens or CLI output."""
+    ACTIVE = {"working", "question", "oauth", "web_oauth", "exchanging", "cancelling"}
+    LOCAL_LINK = re.compile(r"http://127\.0\.0\.1:53682/auth\?state=[A-Za-z0-9_-]+")
+    GOOGLE_AUTH = "https://accounts.google.com/o/oauth2/v2/auth"
+    GOOGLE_TOKEN = "https://oauth2.googleapis.com/token"
+
+    def __init__(self, ctrl):
+        self.ctrl = ctrl
+        self.session = None
+        self.process = None
+        self.directory = None
+        self.providers_cache = None
+        # A forced container stop may leave a temporary configuration behind.
+        for path in DATA.glob("setup-*"):
+            if path.is_dir() and not path.is_symlink():
+                shutil.rmtree(path, ignore_errors=True)
+
+    def busy(self):
+        return bool(self.session and self.session["phase"] in self.ACTIVE)
+
+    def providers(self):
+        with self.ctrl.lock:
+            if self.providers_cache is None:
+                obj = json.loads(invoke(["config", "providers"]))
+                self.providers_cache = [
+                    {"name": p["Name"], "description": p.get("Description", p["Name"])}
+                    for p in obj if not p.get("Hide") and NAME.fullmatch(p["Name"])
+                ]
+            return self.providers_cache
+
+    def status(self):
+        with self.ctrl.lock:
+            self.expire()
+            if not self.session:
+                return None
+            return {k: self.session[k] for k in ("id", "name", "phase", "question", "auth_url", "error", "kind")
+                    if k in self.session}
+
+    def check(self, ident, phases):
+        if not self.session or self.session["id"] != ident or self.session["phase"] not in phases:
+            raise ValueError("This connection session is no longer active.")
+        self.expire()
+        if self.session["phase"] not in phases:
+            raise ValueError("This connection session has expired.")
+        return self.session
+
+    def expire(self):
+        if self.busy() and self.session["phase"] != "cancelling" and time.monotonic() > self.session["deadline"]:
+            self._cancel("Connection timed out. Start again.")
+
+    def cleanup(self):
+        if self.directory:
+            shutil.rmtree(self.directory, ignore_errors=True)
+            self.directory = None
+        self.process = None
+        if self.session:
+            for k in ("secret", "client_id", "state", "redirect", "option", "auth_url"):
+                self.session.pop(k, None)
+
+    def _cancel(self, message):
+        self.session["error"] = message
+        if self.process is not None:
+            self.session["phase"] = "cancelling"
+            with contextlib.suppress(ProcessLookupError):
+                self.process.terminate()
+        else:
+            self.session["phase"] = "error"
+            self.cleanup()
+
+    def cancel(self, ident):
+        with self.ctrl.lock:
+            self.check(ident, self.ACTIVE)
+            self._cancel("Connection cancelled.")
+
+    def new_session(self, name, kind, replace=False):
+        self.ctrl.idle()
+        name = validate_name(name)
+        c = config()
+        if replace and name not in c:
+            raise ValueError("Remote not found.")
+        if not replace and name in c:
+            raise ValueError("Remote already exists.")
+        self.session = {"id": uuid.uuid4().hex, "name": name, "phase": "working",
+                        "kind": kind, "deadline": time.monotonic() + 900, "replace": replace}
+        return self.session
+
+    def begin(self, data):
+        with self.ctrl.lock:
+            name = validate_name(data.get("name"))
+            replace = data.get("replace") is True
+            if replace:
+                c = config()
+                if name not in c:
+                    raise ValueError("Remote not found.")
+                backend = c[name]["type"]
+            else:
+                backend = str(data.get("backend", ""))
+            if backend not in {p["name"] for p in self.providers()}:
+                raise ValueError("Unsupported backend.")
+            if backend == "drive" and data.get("advanced") is not True:
+                if bool(data.get("client_id")) != bool(data.get("client_secret")):
+                    raise ValueError("Supply both custom OAuth client fields, or neither.")
+            s = self.new_session(name, "rclone", replace)
+            self.directory = Path(tempfile.mkdtemp(prefix="setup-", dir=DATA))
+            atomic(self.directory / "rclone.conf", CONFIG.read_text(encoding="utf-8"))
+            if replace:
+                args = ["config", "update", name, "--non-interactive"]
+                if backend != "drive" or data.get("advanced") is True:
+                    args.append("--all")
+                elif data.get("client_id") or data.get("client_secret"):
+                    for k in ("client_id", "client_secret"):
+                        v = data.get(k, "")
+                        if not isinstance(v, str) or len(v) > 1024 or any(ord(x) < 32 for x in v):
+                            self._cancel("Invalid OAuth client field.")
+                            raise ValueError("Invalid OAuth client field.")
+                        if v: args.append(k + "=" + v)
+            else:
+                args = ["config", "create", name, backend, "--non-interactive"]
+                if backend != "drive" or data.get("advanced") is True:
+                    args.append("--all")
+                else:
+                    # Quick Drive wizard: optional desktop OAuth credentials.
+                    for k in ("client_id", "client_secret"):
+                        v = data.get(k, "")
+                        if not isinstance(v, str) or len(v) > 1024 or any(ord(x) < 32 for x in v):
+                            self._cancel("Invalid OAuth client field.")
+                            raise ValueError("Invalid OAuth client field.")
+                        if v:
+                            args.append(k + "=" + v)
+            self._launch(args)
+            return self.status()
+
+    def _launch(self, args):
+        s = self.session
+        s["phase"] = "working"
+        for k in ("question", "auth_url", "error", "option", "state", "redirect"):
+            s.pop(k, None)
+        ident = s["id"]
+        # The process is started before releasing the lock so cancellation always owns it.
+        out = self.directory / "stdout"
+        err = self.directory / "stderr"
+        with out.open("w") as stdout, err.open("w") as stderr:
+            self.process = subprocess.Popen(
+                [RCLONE, "--config", str(self.directory / "rclone.conf"), *args],
+                stdout=stdout, stderr=stderr, env={**os.environ, "BROWSER": "/bin/false"})
+        threading.Thread(target=self.worker, args=(ident, self.process, out, err), daemon=True).start()
+
+    def _continue(self, result):
+        s = self.session
+        self._launch(["config", "update", s["name"], "--continue", "--state=" + s["state"], "--result=" + result])
+
+    def answer(self, data):
+        with self.ctrl.lock:
+            s = self.check(data.get("id"), {"question"})
+            value = data.get("value", "")
+            if not isinstance(value, str) or len(value) > 100_000 or "\x00" in value:
+                raise ValueError("Invalid answer.")
+            if s["option"].get("Required") and not value.strip():
+                raise ValueError("This field is required.")
+            self._continue(value)
+            return self.status()
+
+    def worker(self, ident, process, out, err):
+        auth_seen = False
+        try:
+            while process.poll() is None:
+                with self.ctrl.lock:
+                    if not self.session or self.session["id"] != ident:
+                        process.terminate()
+                        return
+                    self.expire()
+                    cancelling = self.session["phase"] == "cancelling"
+                if cancelling:
+                    try:
+                        process.wait(timeout=3)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                    break
+                if not auth_seen:
+                    # CLI output contains secrets; only extract the fixed local link, never display output.
+                    m = self.LOCAL_LINK.search(err.read_text(errors="replace"))
+                    if m:
+                        try:
+                            auth, redirect, expected = self.resolve_oauth(m[0])
+                            with self.ctrl.lock:
+                                if self.session["id"] == ident and self.session["phase"] == "working":
+                                    self.session.update(phase="oauth", auth_url=auth, redirect=redirect,
+                                                        state=expected)
+                                    auth_seen = True
+                        except (OSError, ValueError):
+                            pass
+                time.sleep(.15)
+            process.wait()
+            with self.ctrl.lock:
+                s = self.session
+                if not s or s["id"] != ident:
+                    return
+                self.process = None
+                if s["phase"] == "cancelling":
+                    s["phase"] = "error"
+                    self.cleanup()
+                    return
+                if process.returncode:
+                    raise ValueError("Rclone could not authorize or configure this remote. Check the credentials and try again.")
+                try:
+                    result = json.loads(out.read_text())
+                except (ValueError, OSError):
+                    raise ValueError("Unexpected configuration response from rclone.")
+                state = result.get("State", "")
+                if not state:
+                    c = parser()
+                    c.read(self.directory / "rclone.conf", encoding="utf-8")
+                    if s["name"] not in c:
+                        raise ValueError("Rclone did not produce the remote configuration.")
+                    self.finish(dict(c[s["name"]]))
+                    return
+                option = result.get("Option") or {}
+                s["state"] = state
+                s["option"] = option
+                if option.get("Name") == "config_is_local":
+                    # The application starts the local OAuth listener, not the user's computer.
+                    self._continue("true")
+                    return
+                if option.get("Name") == "config_token":
+                    raise ValueError("This provider requires an unsupported authorization method. Use its client settings or import a remote.")
+                # Passwords/tokens from existing config must never become UI defaults.
+                secret = option.get("IsPassword") or any(w in str(option.get("Name", "")).lower()
+                    for w in ("secret", "password", "token", "private_key"))
+                examples = [] if secret else [{"value": option_text(x.get("Value")), "help": x.get("Help", "")}
+                    for x in option.get("Examples", [])]
+                default = "" if secret else option_text(option.get("Value") if option.get("Value") is not None else option.get("Default"))
+                s.update(phase="question", question={"name": option.get("Name", "Value"),
+                    "help": option.get("Help", ""), "default": default, "examples": examples,
+                    "required": bool(option.get("Required")), "secret": bool(secret),
+                    "exclusive": bool(option.get("Exclusive")), "type": option.get("Type", "string")},
+                    error="Check the previous answer." if result.get("Error") else "")
+        except Exception as exc:
+            with self.ctrl.lock:
+                if self.session and self.session["id"] == ident:
+                    self.session.update(phase="error", error=str(exc) if isinstance(exc, ValueError) else "Connection failed.")
+                    self.cleanup()
+
+    @staticmethod
+    def resolve_oauth(link):
+        # Never follow a redirect or use an arbitrary URL supplied by the browser.
+        if not ConnectionWizard.LOCAL_LINK.fullmatch(link):
+            raise ValueError("Invalid OAuth link.")
+        try:
+            with local_opener().open(link, timeout=3):
+                raise ValueError("Expected an OAuth redirect.")
+        except urllib.error.HTTPError as error:
+            if error.code not in (301, 302, 303, 307, 308):
+                raise ValueError("OAuth provider redirect failed.")
+            url = error.headers.get("Location", "")
+        p = urlsplit(url)
+        q = parse_qs(p.query)
+        redirect = q.get("redirect_uri", [""])[0]
+        dest = urlsplit(redirect)
+        expected = parse_qs(urlsplit(link).query)["state"][0]
+        if (p.scheme != "https" or not p.hostname or p.username or p.password or
+                dest.scheme != "http" or dest.hostname not in ("127.0.0.1", "localhost") or
+                dest.port != 53682 or dest.path not in ("", "/") or dest.query or dest.fragment or
+                q.get("state", [""])[0] != expected):
+            raise ValueError("The provider does not use a supported local OAuth redirect.")
+        return url, redirect, expected
+
+    def paste_callback(self, data):
+        with self.ctrl.lock:
+            s = self.check(data.get("id"), {"oauth"})
+            value = data.get("url", "")
+            if not isinstance(value, str) or len(value) > 16000:
+                raise ValueError("Paste the complete return URL.")
+            p = urlsplit(value.strip())
+            expected = urlsplit(s["redirect"])
+            q = parse_qs(p.query)
+            if (p.scheme != expected.scheme or p.netloc != expected.netloc or
+                    (p.path or "/") != (expected.path or "/") or p.fragment or
+                    q.get("state") != [s["state"]] or not (q.get("code") or q.get("error"))):
+                raise ValueError("Return URL does not match this authorization session.")
+            # Forward only OAuth fields to the known loopback listener.
+            params = {k: q[k][0] for k in ("code", "state", "error", "error_description") if k in q}
+            url = "http://127.0.0.1:53682/?" + urlencode(params)
+            ident = s["id"]
+        try:
+            with local_opener().open(url, timeout=15):
+                pass
+        except (urllib.error.URLError, OSError):
+            # rclone may close its listener after receiving the callback.
+            pass
+        with self.ctrl.lock:
+            if self.session and self.session["id"] == ident and self.session["phase"] == "oauth":
+                self.session["phase"] = "working"
+            return self.status()
+
+    def begin_web(self, data):
+        with self.ctrl.lock:
+            name = validate_name(data.get("name"))
+            client_id = data.get("client_id", "")
+            secret = data.get("client_secret", "")
+            redirect = data.get("redirect", "")
+            if not isinstance(client_id, str) or not re.fullmatch(r"[A-Za-z0-9_.-]+\.apps\.googleusercontent\.com", client_id):
+                raise ValueError("Enter a Google OAuth Web Client ID.")
+            if not isinstance(secret, str) or not secret or len(secret) > 1024 or any(ord(x) < 32 for x in secret):
+                raise ValueError("Enter the Google OAuth Client Secret.")
+            if not isinstance(redirect, str) or len(redirect) > 2048:
+                raise ValueError("Invalid redirect URL.")
+            p = urlsplit(redirect)
+            if (not p.hostname or p.username or p.password or p.query or p.fragment or
+                not p.path.endswith("/oauth-callback") or
+                (p.scheme != "https" and not (p.scheme == "http" and p.hostname in ("localhost", "127.0.0.1")))):
+                raise ValueError("Automatic Google OAuth needs an HTTPS Home Assistant URL.")
+            s = self.new_session(name, "google_web", data.get("replace") is True)
+            state = secrets.token_urlsafe(32)
+            params = {"client_id": client_id, "redirect_uri": redirect, "response_type": "code",
+                      "scope": "https://www.googleapis.com/auth/drive", "access_type": "offline",
+                      "prompt": "consent", "state": state}
+            s.update(phase="web_oauth", state=state, client_id=client_id, secret=secret,
+                     redirect=redirect, auth_url=self.GOOGLE_AUTH + "?" + urlencode(params))
+            return self.status()
+
+    def web_callback(self, query):
+        with self.ctrl.lock:
+            s = self.session
+            self.expire()
+            if (not s or s["phase"] != "web_oauth" or
+                    not secrets.compare_digest(query.get("state", [""])[0], s["state"])):
+                raise ValueError("Invalid or expired OAuth state.")
+            if query.get("error") or not query.get("code"):
+                s.update(phase="error", error="Google authorization was declined.")
+                self.cleanup()
+                raise ValueError("Google authorization was declined.")
+            code = query["code"][0]
+            s["phase"] = "exchanging"
+            ident = s["id"]
+            body = urlencode({"code": code, "client_id": s["client_id"], "client_secret": s["secret"],
+                "redirect_uri": s["redirect"], "grant_type": "authorization_code"}).encode()
+            client_id, secret = s["client_id"], s["secret"]
+        try:
+            req = urllib.request.Request(self.GOOGLE_TOKEN, data=body, headers={"Content-Type": "application/x-www-form-urlencoded"})
+            with urllib.request.urlopen(req, timeout=20) as response:
+                token = json.load(response)
+            if not token.get("access_token") or not token.get("refresh_token"):
+                raise ValueError("Google did not return a refresh token. Authorize again.")
+            expiry = datetime.fromtimestamp(time.time() + int(token["expires_in"]), timezone.utc).isoformat()
+            config_token = {"access_token": token["access_token"], "refresh_token": token["refresh_token"],
+                           "token_type": token.get("token_type", "Bearer"), "expiry": expiry}
+            with self.ctrl.lock:
+                self.check(ident, {"exchanging"})
+                self.finish({"type": "drive", "scope": "drive", "client_id": client_id,
+                             "client_secret": secret, "token": json.dumps(config_token, separators=(",", ":"))})
+        except Exception:
+            with self.ctrl.lock:
+                if self.session and self.session["id"] == ident:
+                    self.session.update(phase="error", error="Google token exchange failed. Check the OAuth client and redirect URI.")
+                    self.cleanup()
+            raise ValueError("Google token exchange failed.")
+
+    def finish(self, props):
+        s = self.session
+        c = config()
+        name = s["name"]
+        if name in c and not s["replace"]:
+            raise ValueError("Remote already exists.")
+        c[name] = props
+        write_config(c)
+        # A different account may now point to a different tree. Require preview again.
+        if s["replace"]:
+            for j in self.ctrl.jobs.values():
+                if any(j[k].startswith(name + ":") for k in ("source", "target")):
+                    j.update(enabled=False, previewed=False, initialized=False, next_run=None, status="new")
+            self.ctrl.save()
+        s["phase"] = "done"
+        self.cleanup()
+
+
 class Controller:
     def __init__(self):
         DATA.mkdir(parents=True, exist_ok=True)
@@ -118,6 +514,7 @@ class Controller:
         self.active = None
         self.cancelled = False
         self.stop_event = threading.Event()
+        self.setup = ConnectionWizard(self)
         self.jobs = json.loads(STATE.read_text()) if STATE.exists() else {}
         for j in self.jobs.values():
             if j.get("status") == "running":
@@ -132,6 +529,8 @@ class Controller:
     def idle(self):
         if self.active:
             raise ValueError("A task is running. Stop it or wait for completion.")
+        if self.setup.busy():
+            raise ValueError("A connection wizard is active. Finish or cancel it first.")
 
     def remotes(self):
         with self.lock:
@@ -206,6 +605,23 @@ class Controller:
             else:
                 dirs = [x.rstrip("/") for x in invoke(["lsf", p, "--dirs-only", "--max-depth", "1"]).splitlines() if x]
             return {"path": p, "dirs": dirs[:2000], "truncated": len(dirs) > 2000}
+
+    def mkdir(self, path, name):
+        with self.lock:
+            self.idle()
+            parent = endpoint(path, config())
+            if (not isinstance(name, str) or not name.strip() or name in (".", "..") or
+                    len(name) > 200 or any(ord(x) < 32 for x in name) or "/" in name or "\\" in name):
+                raise ValueError("Invalid folder name.")
+            if parent.startswith("/"):
+                child = Path(parent) / name
+                if child.exists() or child.is_symlink():
+                    raise ValueError("Folder already exists.")
+                child.mkdir()
+                return str(child)
+            child = parent + ("" if parent.endswith(":") else "/") + name
+            invoke(["mkdir", child])
+            return child
 
     def prepare_markers(self, ident):
         with self.lock:
@@ -390,7 +806,8 @@ class Controller:
     def loop(self):
         while not self.stop_event.wait(3):
             with self.lock:
-                if self.active:
+                self.setup.expire()
+                if self.active or self.setup.busy():
                     continue
                 due = [j for j in self.jobs.values() if j["enabled"] and j.get("next_run") and j["next_run"] <= time.time()]
                 if due:
@@ -403,7 +820,7 @@ class Controller:
 
     def snapshot(self):
         with self.lock:
-            return dict(jobs=[dict(j) for j in self.jobs.values()], remotes=self.remotes(), active=self.active, roots=[str(r) for r in ROOTS])
+            return dict(jobs=[dict(j) for j in self.jobs.values()], remotes=self.remotes(), active=self.active, setup=self.setup.status(), roots=[str(r) for r in ROOTS])
 
     def tail(self, ident):
         with self.lock:
@@ -426,6 +843,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", typ)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Content-Security-Policy", "default-src 'self'; style-src 'self'; script-src 'self'; connect-src 'self'; form-action 'none'; base-uri 'none'")
         self.end_headers()
@@ -446,6 +864,17 @@ class Handler(BaseHTTPRequestHandler):
                 self.send(200, (WEB/"index.html").read_bytes(), "text/html; charset=utf-8")
             elif path in ("/app.js", "/style.css"):
                 self.send(200, (WEB/path[1:]).read_bytes(), "text/javascript; charset=utf-8" if path.endswith(".js") else "text/css; charset=utf-8")
+            elif path == "/oauth-callback":
+                try:
+                    self.server.ctrl.setup.web_callback(query)
+                    msg = "Google Drive подключён. Закройте эту вкладку и вернитесь в Rclone Sync."
+                except ValueError:
+                    msg = "Не удалось подключить Google Drive. Вернитесь в Rclone Sync и проверьте настройки."
+                self.send(200, ("<!doctype html><meta charset=utf-8><title>Rclone Sync</title><p>"+msg+"</p>").encode(), "text/html; charset=utf-8")
+            elif path == "/api/providers":
+                self.send(200, self.server.ctrl.setup.providers())
+            elif path == "/api/setup":
+                self.send(200, self.server.ctrl.setup.status())
             elif path == "/api/state":
                 self.send(200, self.server.ctrl.snapshot())
             elif path == "/api/log":
@@ -470,7 +899,13 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(data, dict): raise ValueError("Invalid request.")
             c = self.server.ctrl
             path = urlsplit(self.path).path
-            if path == "/api/drive": c.add_drive(data)
+            if path == "/api/setup/start": self.send(200, c.setup.begin(data)); return
+            elif path == "/api/setup/google-web": self.send(200, c.setup.begin_web(data)); return
+            elif path == "/api/setup/answer": self.send(200, c.setup.answer(data)); return
+            elif path == "/api/setup/callback": self.send(200, c.setup.paste_callback(data)); return
+            elif path == "/api/setup/cancel": c.setup.cancel(data.get("id"))
+            elif path == "/api/mkdir": self.send(200, {"path": c.mkdir(data.get("path"),data.get("name"))}); return
+            elif path == "/api/drive": c.add_drive(data)
             elif path == "/api/import": c.import_config(data.get("config", ""))
             elif path == "/api/remove_remote": c.remove_remote(data.get("name"))
             elif path == "/api/job": c.put_job(data)
@@ -494,6 +929,9 @@ def main():
     def shutdown(*_):
         ctrl.stop_event.set()
         ctrl.stop()
+        with ctrl.lock:
+            if ctrl.setup.busy():
+                ctrl.setup._cancel("Application stopping.")
         threading.Thread(target=server.shutdown, daemon=True).start()
     signal.signal(signal.SIGTERM, shutdown)
     signal.signal(signal.SIGINT, shutdown)

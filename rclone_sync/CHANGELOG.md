@@ -1,3 +1,11 @@
+# 0.2.0
+
+- Browser-only remote configuration wizard for rclone backends.
+- Native OAuth initiated inside the app, with browser return URL submission; optional automatic Google OAuth callback using a registered Web Client.
+- Create local/cloud folders and reconfigure remote connections in the UI.
+- Transactional temporary configuration; scheduling paused during setup, no token exposure in status.
+- Added wizard, OAuth and folder creation tests.
+
 # 0.1.0
 
 - Initial implementation: Ingress web UI in Russian, Google Drive OAuth token and rclone.conf import.

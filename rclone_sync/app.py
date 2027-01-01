@@ -81,6 +81,36 @@ def endpoint(value, c):
         raise ValueError("Use a remote-relative directory without '..'.")
     return name + ":" + sub.strip("/")
 
+def join_path(base, relative):
+    # A colon is a separator only at the remote root, not in a directory name.
+    return base + ("" if base.endswith("/") or (not base.startswith("/") and base.count(":") == 1 and base.endswith(":")) else "/") + relative
+
+def relative_to_root(source, root):
+    prefix = root if root.endswith("/") or (not root.startswith("/") and root.count(":") == 1 and root.endswith(":")) else root + "/"
+    if not source.startswith(prefix) or source == root:
+        raise ValueError("Выберите отдельные папки внутри одного хранилища.")
+    relative = source[len(prefix):]
+    if not relative or any(part in ("", ".", "..") or "\\" in part for part in relative.split("/")):
+        raise ValueError("Некорректный путь выбранной папки.")
+    return relative
+
+def job_options(data):
+    mode = data.get("mode")
+    if mode not in MODES:
+        raise ValueError("Выберите Copy, Sync или Bisync.")
+    try:
+        minutes, limit = int(data.get("interval", 60)), int(data.get("max_delete", 20))
+    except (ValueError, TypeError):
+        raise ValueError("Invalid interval or deletion limit.")
+    if not 5 <= minutes <= 43200 or not 1 <= limit <= 100:
+        raise ValueError("Interval: 5–43200 minutes. Deletion limit: 1–100.")
+    return mode, minutes, limit
+
+def new_job(name, source, target, mode, minutes, limit, ident=None):
+    return dict(id=ident or uuid.uuid4().hex, name=name, mode=mode, source=source, target=target,
+                interval=minutes, max_delete=limit, enabled=False, previewed=False,
+                initialized=False, status="new", last_run=None, next_run=None, exit_code=None)
+
 def overlaps(a, b):
     # Compare same-remote or local directory trees.
     if a.startswith("/") and b.startswith("/"):
@@ -765,13 +795,7 @@ class Controller:
             a, b = endpoint(data.get("source"), c), endpoint(data.get("target"), c)
             if not name or len(name) > 100 or mode not in MODES or overlaps(a, b):
                 raise ValueError("Provide a name, valid mode and two non-overlapping paths.")
-            try:
-                minutes = int(data.get("interval", 60))
-                limit = int(data.get("max_delete", 20))
-            except (ValueError, TypeError):
-                raise ValueError("Invalid interval or deletion limit.")
-            if not 5 <= minutes <= 43200 or not 1 <= limit <= 100:
-                raise ValueError("Interval: 5–43200 minutes. Deletion limit: 1–100.")
+            mode, minutes, limit = job_options(data)
             fields = dict(id=ident, name=name, mode=mode, source=a, target=b, interval=minutes, max_delete=limit)
             changed = not old or any(old[k] != fields[k] for k in ("mode", "source", "target", "max_delete"))
             if changed:
@@ -783,6 +807,81 @@ class Controller:
             self.jobs[ident] = fields
             self.save()
             return fields
+
+    def put_jobs_batch(self, data):
+        """Create disabled independent jobs; keep the source tree under one destination."""
+        with self.lock:
+            self.idle()
+            c = config()
+            root = data.get("source_root")
+            if root not in [str(p) for p in ROOTS] + [n + ":" for n in c.sections()]:
+                raise ValueError("Выберите хранилище источника.")
+            endpoint(root, c)
+            values = data.get("sources")
+            if not isinstance(values, list) or not 1 <= len(values) <= 30:
+                raise ValueError("Выберите от 1 до 30 папок.")
+            base = endpoint(data.get("target"), c)
+            if not base.startswith("/") and base.partition(":")[2]:
+                relative_to_root(base, base.partition(":")[0] + ":")
+            mode, minutes, limit = job_options(data)
+            # Canonical paths and all conflicts are checked before any directory is created.
+            pairs = []
+            for value in values:
+                source = endpoint(value, c)
+                relative = relative_to_root(source, root)
+                if source != value:
+                    raise ValueError("Выбранный путь изменился. Выберите папки заново.")
+                target = join_path(base, relative)
+                if len(target) > 1024:
+                    raise ValueError("Путь назначения слишком длинный.")
+                if base.startswith("/"):
+                    p = Path(target)
+                    if p.resolve() != p or not p.is_relative_to(Path(base)):
+                        raise ValueError("Путь назначения содержит символическую ссылку.")
+                    for child in (p, *p.parents):
+                        if child == Path(base):
+                            break
+                        if child.is_symlink() or (child.exists() and not child.is_dir()):
+                            raise ValueError("Путь назначения занят файлом или ссылкой.")
+                else:
+                    if endpoint(target, c) != target:
+                        raise ValueError("Некорректный путь назначения.")
+                pairs.append((source, target, relative))
+            for i, (source, target, relative) in enumerate(pairs):
+                if any(overlaps(source, other_source) for other_source, _, _ in pairs[:i]):
+                    raise ValueError("Не выбирайте одновременно папку и её подпапку.")
+                if any(overlaps(target, other_source) for other_source, _, _ in pairs):
+                    raise ValueError("Источник и назначение не должны пересекаться.")
+                if any(overlaps(target.casefold(), other_target.casefold()) for _, other_target, _ in pairs[:i]):
+                    raise ValueError("Папки назначения совпадают или пересекаются.")
+                for j in self.jobs.values():
+                    # Block overlapping write trees, including either side of bisync.
+                    writes = [target] + ([source] if mode == "bisync" else [])
+                    existing_writes = [j["target"]] + ([j["source"]] if j["mode"] == "bisync" else [])
+                    if (any(overlaps(w, p) for w in writes for p in (j["source"], j["target"])) or
+                            any(overlaps(w, p) for w in existing_writes for p in (source, target))):
+                        raise ValueError("Пути пересекаются с существующим заданием. Выберите другой каталог.")
+            # This is an explicit user action. No files are transferred; prepare empty
+            # destination directories for preview and bisync markers. Never delete
+            # directories on failure (they might already contain files).
+            if not base.startswith("/"):
+                self.list_dirs(base)
+            for _, target, _ in pairs:
+                if target.startswith("/"):
+                    Path(target).mkdir(parents=True, exist_ok=True)
+                else:
+                    invoke(["mkdir", target])
+                endpoint(target, c)
+            jobs = [new_job(relative[-100:], source, target, mode, minutes, limit)
+                    for source, target, relative in pairs]
+            previous = self.jobs.copy()
+            self.jobs.update({j["id"]: j for j in jobs})
+            try:
+                self.save()
+            except Exception:
+                self.jobs = previous
+                raise
+            return jobs
 
     def delete_job(self, ident):
         with self.lock:
@@ -974,7 +1073,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if path in ("/", "/index.html"):
                 self.send(200, (WEB/"index.html").read_bytes(), "text/html; charset=utf-8")
-            elif path in ("/app.js", "/redirect.js", "/style.css"):
+            elif path in ("/app.js", "/redirect.js", "/paths.js", "/style.css"):
                 self.send(200, (WEB/path[1:]).read_bytes(), "text/javascript; charset=utf-8" if path.endswith(".js") else "text/css; charset=utf-8")
             elif path == "/oauth-callback":
                 try:
@@ -1022,6 +1121,7 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/import": c.import_config(data.get("config", ""))
             elif path == "/api/remove_remote": c.remove_remote(data.get("name"))
             elif path == "/api/job": c.put_job(data)
+            elif path == "/api/jobs/batch": self.send(200, {"jobs": c.put_jobs_batch(data)}); return
             elif path == "/api/delete_job": c.delete_job(data.get("id"))
             elif path == "/api/markers": c.prepare_markers(data.get("id"))
             elif path == "/api/schedule": c.schedule(data.get("id"), data.get("enabled") is True)

@@ -121,6 +121,74 @@ class RcloneSyncTests(unittest.TestCase):
         self.assertEqual(self.c.remotes(), [dict(name="google",type="drive")])
         self.assertIn("secret",self.app.config()["google"]["token"])
 
+    def test_batch_folders_preserves_hierarchy_and_copies_independently(self):
+        for relative in ("Documents", "Projects/2026", "Other"):
+            folder = self.source / relative
+            folder.mkdir(parents=True)
+            (folder / "example.txt").write_text(relative)
+        self.c.import_config("[google]\ntype = alias\nremote = " + str(self.source) + "\n")
+        data = dict(source_root="google:", sources=["google:Documents", "google:Projects/2026"],
+                    target=str(self.target), mode="copy", interval=15, max_delete=10)
+        jobs = self.c.put_jobs_batch(data)
+        self.assertEqual(len(jobs), 2)
+        self.assertEqual([j["target"] for j in jobs], [
+            str(self.target / "Documents"), str(self.target / "Projects/2026")])
+        self.assertTrue(all(not j["enabled"] and not j["previewed"] for j in jobs))
+        self.assertEqual(len(self.app.Controller().jobs), 2)
+        self.assertFalse((self.target / "Other").exists())
+        for j in jobs:
+            with self.assertRaises(ValueError): self.c.start(j["id"], "run")
+            self.assertEqual(self.run_job(j, "preview")["status"], "preview_ok", self.c.tail(j["id"]))
+            self.assertFalse((Path(j["target"]) / "example.txt").exists())
+            self.assertEqual(self.run_job(j, "run")["status"], "success", self.c.tail(j["id"]))
+            self.assertEqual((Path(j["target"]) / "example.txt").read_text(),
+                             j["source"].split(":", 1)[1])
+
+    def test_batch_rejects_parent_child_duplicate_and_same_tree_before_mkdir(self):
+        (self.source / "A" / "B").mkdir(parents=True)
+        (self.source / "C").mkdir()
+        base = dict(source_root=str(self.root), target=str(self.target), mode="sync")
+        a, b = str(self.source / "A"), str(self.source / "A/B")
+        for sources in ([a, b], [a, a], [str(self.root)], [str(self.base)]):
+            with self.assertRaises(ValueError): self.c.put_jobs_batch({**base, "sources": sources})
+            self.assertEqual(self.c.jobs, {})
+            self.assertEqual(list(self.target.iterdir()), [])
+        self.c.import_config("[google]\ntype = alias\nremote = " + str(self.source) + "\n")
+        with self.assertRaises(ValueError):
+            self.c.put_jobs_batch(dict(source_root="google:", sources=["google:A", "google:C"], target="google:", mode="sync"))
+        self.assertEqual(self.c.jobs, {})
+
+    def test_batch_destination_file_symlink_and_existing_job_conflict(self):
+        (self.source / "A").mkdir()
+        (self.source / "B").mkdir()
+        self.c.import_config("[google]\ntype = alias\nremote = " + str(self.source) + "\n")
+        data = dict(source_root="google:", sources=["google:A", "google:B"], target=str(self.target), mode="copy")
+        (self.target / "B").write_text("keep")
+        with self.assertRaises(ValueError): self.c.put_jobs_batch(data)
+        self.assertFalse((self.target / "A").exists())
+        self.assertEqual((self.target / "B").read_text(), "keep")
+        (self.target / "B").unlink()
+        (self.target / "B").symlink_to(self.source / "B", target_is_directory=True)
+        with self.assertRaises(ValueError): self.c.put_jobs_batch(data)
+        self.assertFalse((self.target / "A").exists())
+        (self.target / "B").unlink()
+        self.c.put_job(dict(name="Existing", mode="copy", source="google:A", target=str(self.target)))
+        with self.assertRaises(ValueError): self.c.put_jobs_batch(data)
+        self.assertEqual(len(self.c.jobs), 1)
+        self.assertFalse((self.target / "A").exists())
+
+    def test_batch_cloud_destination_uses_existing_parent_and_creates_folder(self):
+        (self.source / "A").mkdir()
+        (self.target / "Backup").mkdir()
+        self.c.import_config("[cloud]\ntype = alias\nremote = " + str(self.target) + "\n")
+        jobs = self.c.put_jobs_batch(dict(source_root=str(self.root), sources=[str(self.source / "A")],
+                                            target="cloud:Backup", mode="bisync"))
+        self.assertEqual(jobs[0]["target"], "cloud:Backup/source/A")
+        self.assertTrue((self.target / "Backup/source/A").is_dir())
+        self.c.prepare_markers(jobs[0]["id"])
+        self.assertTrue((self.target / "Backup/source/A/RCLONE_TEST").exists())
+        self.assertFalse(jobs[0]["enabled"])
+
     def test_drive_token_not_exposed(self):
         self.c.add_drive(dict(name="google",token='{"access_token":"secret","refresh_token":"refresh"}'))
         self.assertEqual(self.c.remotes(),[dict(name="google",type="drive")])
@@ -288,6 +356,7 @@ class RcloneSyncTests(unittest.TestCase):
         try:
             self.assertIn("Rclone Sync",urllib.request.urlopen(url+"/").read().decode())
             self.assertIn("OAuth redirect URL helpers",urllib.request.urlopen(url+"/redirect.js").read().decode())
+            self.assertIn("Shared folder selection",urllib.request.urlopen(url+"/paths.js").read().decode())
             self.assertEqual(json.load(urllib.request.urlopen(url+"/api/state"))["jobs"],[])
             req=urllib.request.Request(url+"/api/job",data=b"{}",headers={"Content-Type":"application/json"})
             with self.assertRaises(urllib.error.HTTPError) as e: urllib.request.urlopen(req)

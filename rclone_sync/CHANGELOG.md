@@ -1,3 +1,10 @@
+# 0.3.0
+
+- Select up to 30 folders in one storage, including nested folders across navigation, and choose a shared destination.
+- Preview source/destination mappings and preserve relative folder hierarchy. Create individual disabled jobs and prepare destination directories only after confirmation.
+- Prevent overlapping source selections, conflicting destinations and paths overlapping existing write trees; save new jobs together.
+- Add folder mapping, batch controller and actual rclone copy tests.
+
 # 0.2.5
 
 - Show a direct, safe Google Cloud Console link whenever API_DISABLED is reported in the web interface.

@@ -20,7 +20,8 @@ jobs:
         run: |
           node --check rclone_sync/web/app.js
           node --check rclone_sync/web/redirect.js
-          node --test rclone_sync/tests/test_redirect.js
+          node --check rclone_sync/web/paths.js
+          node --test rclone_sync/tests/test_*.js
       - name: Build app container
         run: docker build -t rclone-sync-test rclone_sync
       - name: Test packaged rclone and controller

@@ -1,3 +1,10 @@
+# 0.2.2
+
+- Editable Google Web Client redirect URI; enter either a full callback URL or an HTTPS domain such as Tailscale.
+- Automatically append the current Ingress callback path when only a domain is provided.
+- Remember the preferred origin in the browser, and provide copy/reset controls.
+- Validate HTTPS and reject non-loopback raw IP redirect hosts before starting Google OAuth.
+
 # 0.2.1
 
 - Require a personal Google OAuth client instead of the retiring shared rclone Drive client.

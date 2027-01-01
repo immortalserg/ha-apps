@@ -2,6 +2,10 @@
 const $=id=>document.getElementById(id);
 let state={jobs:[],remotes:[],roots:[],active:null,setup:null}, logId=null, browseField=null, browsePath='', refreshing=false;
 let setupKey='', editingRemote=null, providers=[], setupSubmitting=false;
+const REDIRECT_ORIGIN_KEY='rclone-sync.google-oauth-origin';
+function redirectPreference(){try{return localStorage.getItem(REDIRECT_ORIGIN_KEY)||''}catch{return ''}}
+function rememberRedirect(uri){try{localStorage.setItem(REDIRECT_ORIGIN_KEY,new URL(uri).origin)}catch{}}
+function normalizeRedirect(){const field=$('drive-form').elements.redirect;const uri=RedirectURI.normalize(field.value,location.href);field.value=uri;rememberRedirect(uri);return uri}
 const setupBusy=()=>state.setup&&['working','question','oauth','web_oauth','exchanging','cancelling'].includes(state.setup.phase);
 const statuses={new:'Новое',running:'Выполняется',preview_ok:'Пробный запуск успешен',success:'Успешно',error:'Ошибка',cancelled:'Остановлено',interrupted:'Прервано'};
 const modes={copy:'Copy',sync:'Sync',bisync:'Bisync'};
@@ -77,7 +81,7 @@ async function openSetup(remote=null){
  form.elements.backend.value=remote?remote.type:'drive';
  form.elements.backend.disabled=!!remote;
  form.elements.name.value=remote?remote.name:'';form.elements.name.readOnly=!!remote;
- form.elements.redirect.value=new URL('./oauth-callback',location.href).href;
+ form.elements.redirect.value=RedirectURI.preferred(location.href,redirectPreference());
  updateMethod();$('drive-dialog').showModal();
 }
 function updateMethod(){
@@ -92,7 +96,9 @@ function updateMethod(){
 $('drive-form').elements.backend.onchange=updateMethod;
 $('drive-form').elements.method.onchange=updateMethod;
 $('drive-form').elements.advanced.onchange=updateMethod;
-$('copy-redirect').onclick=()=>safe(async()=>{const f=$('drive-form').elements.redirect;f.select();try{await navigator.clipboard.writeText(f.value)}catch{document.execCommand('copy')}});
+$('reset-redirect').onclick=()=>{try{localStorage.removeItem(REDIRECT_ORIGIN_KEY)}catch{}$('drive-form').elements.redirect.value=RedirectURI.current(location.href).href};
+$('copy-redirect').onclick=async()=>{try{const uri=normalizeRedirect();const f=$('drive-form').elements.redirect;f.select();try{await navigator.clipboard.writeText(uri)}catch{document.execCommand('copy')}}catch(e){alert(e.message)}};
+$('drive-form').elements.redirect.onchange=()=>{try{normalizeRedirect()}catch{/* User may still be editing; validate explicitly on copy or submit. */}};
 function setupError(message){const target=$('setup-stage');const prior=target.querySelector('.setup-error');if(prior)prior.remove();const n=el('div','notice error setup-error',message);target.prepend(n)}
 async function setupRequest(path,body){
  if(setupSubmitting)return;setupSubmitting=true;
@@ -105,7 +111,7 @@ $('drive-form').onsubmit=e=>{
  const data={name:f.elements.name.value,backend:f.elements.backend.value,client_id:f.elements.client_id.value,client_secret:f.elements.client_secret.value,redirect:f.elements.redirect.value,advanced:f.elements.advanced.checked,replace:!!editingRemote};
  if(editingRemote&&!confirm('Настройки хранилища будут обновлены. Связанные задания потребуют новой проверки Dry Run. Продолжить?'))return;
  const direct=data.backend==='drive'&&f.elements.method.value==='web';
- if(direct&&new URL(data.redirect).protocol!=='https:'&&!['127.0.0.1','localhost'].includes(new URL(data.redirect).hostname)){alert('Автоматический возврат Google требует HTTPS. Используйте обычный вход через браузер.');return;}
+ if(direct){try{data.redirect=normalizeRedirect()}catch(err){alert(err.message);return;}}
  f.hidden=true;$('setup-stage').hidden=false;$('setup-stage').replaceChildren(el('p','muted','Подготовка подключения…'));setupKey='';
  setupRequest(direct?'setup/google-web':'setup/start',data).then(ok=>{if(!ok){f.hidden=false;}})
 };

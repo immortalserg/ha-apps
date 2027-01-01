@@ -165,6 +165,20 @@ class RcloneSyncTests(unittest.TestCase):
             if st and self.c.setup.busy(): self.c.setup.cancel(st["id"])
             self.wait_setup({"error","done"})
         self.assertEqual(self.c.remotes(),[])
+    def test_google_redirect_tailscale(self):
+        uri="https://home.example.ts.net/api/hassio_ingress/custom/oauth-callback"
+        self.assertEqual(self.app.validate_web_redirect(uri),uri)
+        for bad in ["http://home.example.ts.net/oauth-callback",
+                    "https://192.168.1.5/oauth-callback",
+                    "https://[fd00::1]/oauth-callback",
+                    "https://home.example.ts.net/wrong",
+                    "https://home.example.ts.net/oauth-callback?other=1"]:
+            with self.assertRaises(ValueError): self.app.validate_web_redirect(bad)
+        self.assertEqual(self.app.validate_web_redirect("http://127.0.0.1:8123/oauth-callback"),
+                         "http://127.0.0.1:8123/oauth-callback")
+        s=self.c.setup.begin_web({"name":"tailscale-google","client_id":"test.apps.googleusercontent.com","client_secret":"fake-secret","redirect":uri})
+        self.assertEqual(parse_qs(urlsplit(s["auth_url"]).query)["redirect_uri"],[uri])
+        self.c.setup.cancel(s["id"])
     def test_google_web_oauth_callback(self):
         s=self.c.setup.begin_web({"name":"google-web","client_id":"test.apps.googleusercontent.com","client_secret":"supersecret","redirect":"https://ha.example.org/api/hassio_ingress/test/oauth-callback"})
         self.assertEqual(s["phase"],"web_oauth")
@@ -200,6 +214,7 @@ class RcloneSyncTests(unittest.TestCase):
         url="http://127.0.0.1:"+str(server.server_port)
         try:
             self.assertIn("Rclone Sync",urllib.request.urlopen(url+"/").read().decode())
+            self.assertIn("OAuth redirect URL helpers",urllib.request.urlopen(url+"/redirect.js").read().decode())
             self.assertEqual(json.load(urllib.request.urlopen(url+"/api/state"))["jobs"],[])
             req=urllib.request.Request(url+"/api/job",data=b"{}",headers={"Content-Type":"application/json"})
             with self.assertRaises(urllib.error.HTTPError) as e: urllib.request.urlopen(req)

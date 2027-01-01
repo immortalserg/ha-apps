@@ -2,6 +2,7 @@
 import configparser
 import contextlib
 import json
+import ipaddress
 import os
 import re
 import secrets
@@ -108,6 +109,32 @@ def log_path(job_id):
     if not ID.fullmatch(job_id):
         raise ValueError("Invalid job ID.")
     return DATA / "logs" / (job_id + ".log")
+
+def validate_web_redirect(value):
+    """Match Google's HTTPS/hostname requirement; do not make a network request."""
+    if not isinstance(value, str) or not value or len(value) > 2048 or any(ord(x) < 33 for x in value):
+        raise ValueError("Invalid redirect URL.")
+    try:
+        p = urlsplit(value)
+        host = p.hostname
+        port = p.port
+    except ValueError:
+        raise ValueError("Invalid redirect URL.")
+    if (not host or p.username or p.password or p.query or p.fragment or
+            not p.path.endswith("/oauth-callback") or "\\" in p.path or
+            (port is not None and not 1 <= port <= 65535)):
+        raise ValueError("Invalid redirect URL: use the full /oauth-callback path.")
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        ip = None
+    loopback = (host == "localhost" or (ip is not None and ip.is_loopback))
+    if not loopback and (ip is not None or "." not in host):
+        raise ValueError("Google requires a domain name, not a local IP address. Enter your HTTPS Tailscale or other Home Assistant domain.")
+    if p.scheme != "https" and not (p.scheme == "http" and loopback):
+        raise ValueError("Automatic Google OAuth needs an HTTPS Home Assistant URL.")
+    return value
+
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):
@@ -439,13 +466,7 @@ class ConnectionWizard:
                 raise ValueError("Enter a Google OAuth Web Client ID.")
             if not isinstance(secret, str) or not secret or len(secret) > 1024 or any(ord(x) < 32 for x in secret):
                 raise ValueError("Enter the Google OAuth Client Secret.")
-            if not isinstance(redirect, str) or len(redirect) > 2048:
-                raise ValueError("Invalid redirect URL.")
-            p = urlsplit(redirect)
-            if (not p.hostname or p.username or p.password or p.query or p.fragment or
-                not p.path.endswith("/oauth-callback") or
-                (p.scheme != "https" and not (p.scheme == "http" and p.hostname in ("localhost", "127.0.0.1")))):
-                raise ValueError("Automatic Google OAuth needs an HTTPS Home Assistant URL.")
+            redirect = validate_web_redirect(redirect)
             s = self.new_session(name, "google_web", data.get("replace") is True)
             state = secrets.token_urlsafe(32)
             params = {"client_id": client_id, "redirect_uri": redirect, "response_type": "code",
@@ -870,7 +891,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if path in ("/", "/index.html"):
                 self.send(200, (WEB/"index.html").read_bytes(), "text/html; charset=utf-8")
-            elif path in ("/app.js", "/style.css"):
+            elif path in ("/app.js", "/redirect.js", "/style.css"):
                 self.send(200, (WEB/path[1:]).read_bytes(), "text/javascript; charset=utf-8" if path.endswith(".js") else "text/css; charset=utf-8")
             elif path == "/oauth-callback":
                 try:

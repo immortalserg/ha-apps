@@ -2,7 +2,7 @@
 <html lang="ru">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Rclone Sync</title><link rel="stylesheet" href="./style.css"><script defer src="./app.js"></script>
+<title>Rclone Sync</title><link rel="stylesheet" href="./style.css"><script defer src="./redirect.js"></script><script defer src="./app.js"></script>
 </head>
 <body>
 <header><div class="brand"><div class="brand-mark" aria-hidden="true">↻</div><div><h1>Rclone Sync</h1><p class="muted">Синхронизация файлов</p></div></div><div id="activity" class="pill">Загрузка…</div></header>
@@ -21,7 +21,7 @@
 <label>Способ подключения<select name="method"><option value="native">Вход через браузер (Desktop Client)</option><option value="web">Автоматический возврат (собственный Web Client)</option></select></label>
 <p id="setup-method-hint" class="hint">Создайте свой OAuth Client ID и Secret в Google Cloud, затем войдите через браузер. Терминал не нужен.</p>
 <p class="muted"><a href="https://console.cloud.google.com/auth/clients" target="_blank" rel="noopener noreferrer">Создать OAuth-клиент в Google Cloud</a> · <a href="https://rclone.org/drive/#making-your-own-client-id" target="_blank" rel="noopener noreferrer">Инструкция</a></p><div id="client-fields"><label>Client ID<input name="client_id" autocomplete="off"></label><label>Client Secret<input type="password" name="client_secret" autocomplete="off"></label></div>
-<label id="redirect-label" hidden>Разрешённый Redirect URI для OAuth Web Client<div class="path-control"><input name="redirect" readonly><button type="button" class="secondary" id="copy-redirect">Копировать</button></div></label>
+<div id="redirect-label" hidden><label>Разрешённый Redirect URI для OAuth Web Client<input name="redirect" type="text" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://homeassistant.example.ts.net"></label><p class="muted">Укажите полный Redirect URI или только HTTPS-адрес Home Assistant (например, домен Tailscale). Путь Ingress будет добавлен автоматически. Добавьте полученный URI в Google Cloud без изменений.</p><div class="actions"><button type="button" class="secondary" id="reset-redirect">Текущий адрес</button><button type="button" class="secondary" id="copy-redirect">Копировать URI</button></div></div>
 </div>
 <label class="inline-label" id="advanced-label"><input type="checkbox" name="advanced"> Расширенные настройки rclone</label>
 <div class="modal-actions"><button type="button" class="secondary" id="setup-form-cancel">Отмена</button><button type="submit">Продолжить</button></div></form>

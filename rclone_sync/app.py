@@ -30,6 +30,13 @@ ALLOWED = os.environ.get("RCLONE_SYNC_INGRESS_IP", "172.30.32.2")
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,62}\Z")
 ID = re.compile(r"[a-f0-9]{32}\Z")
 MODES = {"copy", "sync", "bisync"}
+# Terminal control sequences are not meaningful in a plain-text web journal.
+ANSI_CSI = re.compile(r"(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]")
+ANSI_OSC = re.compile(r"(?:\x1b\]|\x9d)[^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c)")
+
+def clean_log(text):
+    """Remove ANSI commands without changing ordinary text, newlines or Unicode."""
+    return ANSI_CSI.sub("", ANSI_OSC.sub("", text))
 
 def stamp():
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -1041,7 +1048,7 @@ class Controller:
             return ""
         with p.open("rb") as f:
             f.seek(max(0, p.stat().st_size - 100_000))
-            return f.read().decode("utf-8", errors="replace")
+            return clean_log(f.read().decode("utf-8", errors="replace"))
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):

@@ -1,3 +1,7 @@
+# 0.3.1
+
+- Strip ANSI terminal colors and control sequences from the web journal, including previously saved logs, without altering the underlying log files.
+
 # 0.3.0
 
 - Select up to 30 folders in one storage, including nested folders across navigation, and choose a shared destination.

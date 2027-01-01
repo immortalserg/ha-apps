@@ -348,6 +348,20 @@ class RcloneSyncTests(unittest.TestCase):
         j2=self.app.Controller().get(j["id"])
         self.assertEqual(j2["status"],"interrupted")
         self.assertFalse(j2["enabled"]); self.assertFalse(j2["initialized"])
+    def test_journal_strips_terminal_colors_without_changing_saved_log(self):
+        j = self.job()
+        raw = ("2027/01/01 INFO  : \x1b[2mChecking access\x1b[0m\n"
+               "\x1b[34mPath2\x1b[0m -> \x1b[36mPath1\x1b[0m\n"
+               "\x1b[32mBisync successful\x1b[0m\n"
+               "папка/[file].txt\t100%\n"
+               "\x1b]8;;https://example.invalid\x1b\\link\x1b]8;;\x1b\\")
+        path = self.app.log_path(j["id"])
+        path.write_text(raw, encoding="utf-8")
+        self.assertEqual(self.c.tail(j["id"]),
+            "2027/01/01 INFO  : Checking access\nPath2 -> Path1\n"
+            "Bisync successful\nпапка/[file].txt\t100%\nlink")
+        self.assertEqual(path.read_text(encoding="utf-8"), raw)
+
     def test_http_and_csrf(self):
         server=self.app.ThreadingHTTPServer(("127.0.0.1",0),self.app.Handler)
         server.ctrl=self.c

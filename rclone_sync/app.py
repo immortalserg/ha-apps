@@ -113,21 +113,44 @@ def job_options(data):
         raise ValueError("Interval: 5–43200 minutes. Deletion limit: 1–100.")
     return mode, minutes, limit
 
-def new_job(name, source, target, mode, minutes, limit, ident=None):
+def new_job(name, source, target, mode, minutes, limit, ident=None, scope="tree"):
     return dict(id=ident or uuid.uuid4().hex, name=name, mode=mode, source=source, target=target,
-                interval=minutes, max_delete=limit, enabled=False, previewed=False,
+                interval=minutes, max_delete=limit, scope=scope, enabled=False, previewed=False,
                 initialized=False, status="new", last_run=None, next_run=None, exit_code=None)
 
+def path_parts(value):
+    """Compare normalized components, including equivalent remote paths."""
+    if value.startswith("/"):
+        return ("local", *Path(value).parts)
+    name, _, sub = value.partition(":")
+    return ("remote", name, *(part for part in sub.split("/") if part not in ("", ".")))
+
+def scoped_overlap(a, scope_a, b, scope_b):
+    pa, pb = path_parts(a), path_parts(b)
+    if pa == pb:
+        return True
+    if len(pa) < len(pb) and pb[:len(pa)] == pa:
+        return scope_a != "files"
+    if len(pb) < len(pa) and pa[:len(pb)] == pb:
+        return scope_b != "files"
+    return False
+
 def overlaps(a, b):
-    # Compare same-remote or local directory trees.
-    if a.startswith("/") and b.startswith("/"):
-        pa, pb = Path(a), Path(b)
-        return pa == pb or pa in pb.parents or pb in pa.parents
-    na, _, sa = a.partition(":")
-    nb, _, sb = b.partition(":")
-    if na != nb or a.startswith("/") or b.startswith("/"):
-        return False
-    return sa == sb or not sa or not sb or sa.startswith(sb + "/") or sb.startswith(sa + "/")
+    return scoped_overlap(a, "tree", b, "tree")
+
+def jobs_conflict(a, b):
+    sa, sb = a.get("scope", "tree"), b.get("scope", "tree")
+    for ka in ("source", "target"):
+        for kb in ("source", "target"):
+            if ka == kb == "source" and a["mode"] != "bisync" and b["mode"] != "bisync":
+                continue
+            if scoped_overlap(a[ka], sa, b[kb], sb):
+                return True
+    return False
+
+def scope_filters(job):
+    # Include direct files only, not any directory or its contents.
+    return ["--filter", "- /*/", "--filter", "+ /*", "--filter", "- **"] if job.get("scope") == "files" else []
 
 def command(args):
     return [RCLONE, "--config", str(CONFIG), *args]
@@ -784,7 +807,7 @@ class Controller:
                 # The root must be listable. Never create a missing root implicitly.
                 files = invoke(["lsf", p, "--max-depth", "1", "--files-only"]).splitlines()
                 if "RCLONE_TEST" not in files:
-                    marker = p + ("" if p.endswith((":", "/")) else "/") + "RCLONE_TEST"
+                    marker = join_path(p, "RCLONE_TEST")
                     invoke(["touch", marker])
             j["previewed"] = False
             self.save()
@@ -803,8 +826,14 @@ class Controller:
             if not name or len(name) > 100 or mode not in MODES or overlaps(a, b):
                 raise ValueError("Provide a name, valid mode and two non-overlapping paths.")
             mode, minutes, limit = job_options(data)
-            fields = dict(id=ident, name=name, mode=mode, source=a, target=b, interval=minutes, max_delete=limit)
-            changed = not old or any(old[k] != fields[k] for k in ("mode", "source", "target", "max_delete"))
+            scope = data.get("scope", (old or {}).get("scope", "tree"))
+            if scope not in ("tree", "files"):
+                raise ValueError("Некорректный выбор содержимого.")
+            fields = dict(id=ident, name=name, mode=mode, source=a, target=b, interval=minutes, max_delete=limit, scope=scope)
+            for other in self.jobs.values():
+                if other["id"] != ident and (scope == "files" or other.get("scope") == "files" or (old or {}).get("scope") == "files") and jobs_conflict(fields, other):
+                    raise ValueError("Пути пересекаются с существующим заданием. Выберите другой каталог.")
+            changed = not old or old.get("scope", "tree") != scope or any(old[k] != fields[k] for k in ("mode", "source", "target", "max_delete"))
             if changed:
                 fields.update(enabled=False, previewed=False, initialized=False, status="new", last_run=None, next_run=None, exit_code=None)
             else:
@@ -825,8 +854,11 @@ class Controller:
                 raise ValueError("Выберите хранилище источника.")
             endpoint(root, c)
             values = data.get("sources")
-            if not isinstance(values, list) or not 1 <= len(values) <= 30:
-                raise ValueError("Выберите от 1 до 30 папок.")
+            root_files = data.get("root_files", False)
+            if not isinstance(root_files, bool):
+                raise ValueError("Некорректный выбор файлов в корне.")
+            if not isinstance(values, list) or len(values) > 30 or (not values and not root_files):
+                raise ValueError("Выберите до 30 папок и/или файлы в корне.")
             base = endpoint(data.get("target"), c)
             if not base.startswith("/") and base.partition(":")[2]:
                 relative_to_root(base, base.partition(":")[0] + ":")
@@ -853,34 +885,34 @@ class Controller:
                 else:
                     if endpoint(target, c) != target:
                         raise ValueError("Некорректный путь назначения.")
-                pairs.append((source, target, relative))
-            for i, (source, target, relative) in enumerate(pairs):
-                if any(overlaps(source, other_source) for other_source, _, _ in pairs[:i]):
+                pairs.append((source, target, relative, "tree"))
+            if root_files:
+                pairs.append((root, base, "Файлы в корне", "files"))
+            for i, (source, target, relative, scope) in enumerate(pairs):
+                if any(scoped_overlap(source, scope, osrc, oscope) for osrc, _, _, oscope in pairs[:i]):
                     raise ValueError("Не выбирайте одновременно папку и её подпапку.")
-                if any(overlaps(target, other_source) for other_source, _, _ in pairs):
+                if overlaps(source, target) or any(scoped_overlap(target, scope, osrc, oscope) for osrc, _, _, oscope in pairs):
                     raise ValueError("Источник и назначение не должны пересекаться.")
-                if any(overlaps(target.casefold(), other_target.casefold()) for _, other_target, _ in pairs[:i]):
+                if any(scoped_overlap(target.casefold(), scope, otarget.casefold(), oscope) for _, otarget, _, oscope in pairs[:i]):
                     raise ValueError("Папки назначения совпадают или пересекаются.")
-                for j in self.jobs.values():
-                    # Block overlapping write trees, including either side of bisync.
-                    writes = [target] + ([source] if mode == "bisync" else [])
-                    existing_writes = [j["target"]] + ([j["source"]] if j["mode"] == "bisync" else [])
-                    if (any(overlaps(w, p) for w in writes for p in (j["source"], j["target"])) or
-                            any(overlaps(w, p) for w in existing_writes for p in (source, target))):
-                        raise ValueError("Пути пересекаются с существующим заданием. Выберите другой каталог.")
+                candidate = dict(source=source, target=target, mode=mode, scope=scope)
+                if any(jobs_conflict(candidate, j) for j in self.jobs.values()):
+                    raise ValueError("Пути пересекаются с существующим заданием. Выберите другой каталог.")
             # This is an explicit user action. No files are transferred; prepare empty
             # destination directories for preview and bisync markers. Never delete
             # directories on failure (they might already contain files).
             if not base.startswith("/"):
                 self.list_dirs(base)
-            for _, target, _ in pairs:
+            for _, target, _, scope in pairs:
+                if scope == "files":
+                    continue
                 if target.startswith("/"):
                     Path(target).mkdir(parents=True, exist_ok=True)
                 else:
                     invoke(["mkdir", target])
                 endpoint(target, c)
-            jobs = [new_job(relative[-100:], source, target, mode, minutes, limit)
-                    for source, target, relative in pairs]
+            jobs = [new_job(relative[-100:], source, target, mode, minutes, limit, scope=scope)
+                    for source, target, relative, scope in pairs]
             previous = self.jobs.copy()
             self.jobs.update({j["id"]: j for j in jobs})
             try:
@@ -935,7 +967,8 @@ class Controller:
             threading.Thread(target=self.worker, args=(dict(j), kind), daemon=True).start()
 
     def build_args(self, j, kind, work_override=None):
-        args = [j["mode"], j["source"], j["target"], "--log-level", "INFO", "--stats", "2s", "--stats-one-line", "--create-empty-src-dirs"]
+        args = [j["mode"], j["source"], j["target"], "--log-level", "INFO", "--stats", "2s", "--stats-one-line"]
+        args += scope_filters(j) if j.get("scope") == "files" else ["--create-empty-src-dirs"]
         if j["mode"] in ("sync", "bisync"):
             args += ["--max-delete", str(j["max_delete"])]
         if j["mode"] == "bisync":
@@ -958,7 +991,7 @@ class Controller:
                 out.flush()
                 if j["mode"] == "sync":
                     # Never mirror an apparently empty source, even with dry-run disabled.
-                    listing = json.loads(invoke(["size", j["source"], "--json"], timeout=300))
+                    listing = json.loads(invoke(["size", j["source"], "--json", *scope_filters(j)], timeout=300))
                     if not listing.get("count"):
                         raise ValueError("Empty source: mirror stopped to protect destination.")
                 # A dry run never touches the production bisync listing database.

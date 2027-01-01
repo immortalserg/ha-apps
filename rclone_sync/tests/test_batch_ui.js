@@ -50,6 +50,8 @@ test('batch UI selects nested folders, chooses destination and submits disabled 
   const c=get('browse-list').querySelectorAll('input[data-folder]').find(x=>x.dataset.folder===path);
   assert.ok(c,path);c.checked=true;c.onchange();
  };
+ get('browse-root-files').checked=true;get('browse-root-files').onchange();
+ assert.equal(get('browse-select').disabled,false);
  selectFolder('google:Documents');
  await vm.runInContext("loadDirs('google:Projects')",context);
  selectFolder('google:Projects/2026');
@@ -63,8 +65,20 @@ test('batch UI selects nested folders, chooses destination and submits disabled 
  get('batch-form').onsubmit({preventDefault(){},currentTarget:get('batch-form')});
  await new Promise(resolve=>setImmediate(resolve));
  assert.deepEqual(submitted.sources,['google:Documents','google:Projects/2026']);
- assert.equal(submitted.source_root,'google:');assert.equal(submitted.target,'/share/GoogleDrive');
+ assert.equal(submitted.root_files,true);assert.equal(submitted.source_root,'google:');assert.equal(submitted.target,'/share/GoogleDrive');
  assert.equal(submitted.mode,'copy');assert.equal(get('batch-dialog').open,false);
+ await vm.runInContext("openBatch('google:',true)",context);
+ get('browse-root-files').checked=true;get('browse-root-files').onchange();
+ assert.equal(get('browse-select').disabled,false);
+ get('browse-select').onclick();
+ await vm.runInContext("browse('batch_target','/share/GoogleDrive')",context);
+ get('browse-select').onclick();
+ assert.equal(get('batch-submit').disabled,false);
+ get('batch-form').onsubmit({preventDefault(){},currentTarget:get('batch-form')});
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.deepEqual(submitted.sources,[]);
+ assert.equal(submitted.root_files,true);
+ assert.equal(submitted.target,'/share/GoogleDrive');
 });
 
 test('job cards expose one state-dependent action, journal and additional actions',async()=>{

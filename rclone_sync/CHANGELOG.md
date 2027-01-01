@@ -1,3 +1,10 @@
+# 0.3.3
+
+- Select files directly in the storage root independently of its folders, including alongside existing folder jobs.
+- Add a files-only scope to individual jobs, with fixed nonrecursive filters for Copy, Sync and Bisync; keep excluded subfolders untouched.
+- Apply the same filters to the empty-source mirror safeguard, and prevent conflicting job scopes.
+- Add regression tests for existing folder jobs, root-only and mixed selection, and real rclone transfers.
+
 # 0.3.2
 
 - Simplify job cards to a state-dependent primary action, journal, and additional actions menu; simplify storage actions.

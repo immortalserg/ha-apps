@@ -2,7 +2,7 @@
 const $=id=>document.getElementById(id);
 let state={jobs:[],remotes:[],roots:[],active:null,setup:null}, logId=null, browseField=null, browsePath='', refreshing=false;
 let setupKey='', editingRemote=null, providers=[], setupSubmitting=false, oauthWatch=null, checkingRemote=null;
-let batchRoot='', batchSources=[], pendingRoot='', pendingSources=[], batchSaving=false, browseRequest=0;
+let batchRoot='', batchSources=[], batchRootFiles=false, pendingRoot='', pendingSources=[], pendingRootFiles=false, batchSaving=false, browseRequest=0;
 let pendingJob=null, actionSubject=null, actionRenderKey='';
 const REDIRECT_ORIGIN_KEY='rclone-sync.google-oauth-origin';
 function redirectPreference(){try{return localStorage.getItem(REDIRECT_ORIGIN_KEY)||''}catch{return ''}}
@@ -92,7 +92,7 @@ function render(){
  const jobs=$('jobs');jobs.replaceChildren();
  if(!state.jobs.length)jobs.append(el('div','empty','Создайте и проверьте задание.'));
  for(const j of state.jobs){
-  const row=el('article','entry'),top=el('div','top'),text=el('div');text.append(el('div','entry-title',j.name),el('div','entry-meta',modes[j.mode]+' · каждые '+j.interval+' мин'+(j.enabled?' · расписание включено':' · расписание выключено')));top.append(text,el('div','pill'+(['error','cancelled','interrupted'].includes(j.status)?' error':''),statuses[j.status]||j.status));row.append(top);
+  const row=el('article','entry'),top=el('div','top'),text=el('div');text.append(el('div','entry-title',j.name),el('div','entry-meta',modes[j.mode]+(j.scope==='files'?' · Только файлы':'')+' · каждые '+j.interval+' мин'+(j.enabled?' · расписание включено':' · расписание выключено')));top.append(text,el('div','pill'+(['error','cancelled','interrupted'].includes(j.status)?' error':''),statuses[j.status]||j.status));row.append(top);
   const paths=el('div','paths');paths.append(el('span','',j.source),el('span','',(j.mode==='bisync'?'↔':'→')+' '+j.target));row.append(paths);
   row.append(el('div','entry-meta','Последний запуск: '+date(j.last_run)+(j.enabled?' · следующий: '+date(j.next_run):'')+(j.mode==='bisync'?(j.initialized?' · Bisync готов':' · Требуется инициализация'):'')));
   const a=el('div','job-actions');
@@ -118,7 +118,7 @@ async function run(j,kind){
 }
 async function openLog(j){logId=j.id;$('log-title').textContent='Журнал: '+j.name;$('log-panel').hidden=false;await updateLog();$('log-panel').scrollIntoView({behavior:'smooth'})}
 async function updateLog(){const data=await api('log?id='+encodeURIComponent(logId));const p=$('log-content');if(p.textContent!==data.text){p.textContent=data.text||'Журнал пока пуст.';p.scrollTop=p.scrollHeight}}
-function openJob(j){const f=$('job-form');f.reset();$('job-title').textContent=j?'Изменить задание':'Новое задание';if(j)for(const k of ['id','name','mode','source','target','interval','max_delete'])f.elements[k].value=j[k];$('job-limits').open=false;modeHint();$('job-dialog').showModal()}
+function openJob(j){const f=$('job-form');f.reset();$('job-title').textContent=j?'Изменить задание':'Новое задание';if(j)for(const k of ['id','name','mode','source','target','interval','max_delete'])f.elements[k].value=j[k];f.elements.scope.value=j?.scope||'tree';$('job-limits').open=false;modeHint();$('job-dialog').showModal()}
 function modeDescription(v){return v==='copy'?'Копирует новые и изменённые файлы. Лишние файлы назначения сохраняются.':v==='sync'?'Назначение становится зеркалом источника: лишние файлы могут удаляться. Пустой источник блокируется.':'Изменения распространяются в обе стороны. Перед первым запуском кнопка «Проверить» подготовит защитные маркеры RCLONE_TEST и выполнит Dry Run. После ошибки расписание выключается.'}
 function limitHint(prefix){
  const form=$(prefix+'-form'),mode=form.elements.mode.value,input=form.elements.max_delete;
@@ -148,53 +148,57 @@ function batchRow(path,target,onRemove){
 }
 function renderBatch(){
  const f=$('batch-form'),list=$('batch-selected'),target=f.elements.target.value.trim();list.replaceChildren();
- if(!batchSources.length)list.append(el('div','empty','Выберите одну или несколько папок.'));
+ const count=batchSources.length+Number(batchRootFiles);
+ if(!count)list.append(el('div','empty','Выберите файлы в корне и/или папки.'));
+ if(batchRootFiles)list.append(batchRow(batchRoot+' (только файлы)',target,()=>{batchRootFiles=false;renderBatch()}));
  for(const path of batchSources){
   const destination=target?FolderPaths.join(target,FolderPaths.relative(path,batchRoot)):'';
   list.append(batchRow(path,destination,()=>{batchSources=batchSources.filter(p=>p!==path);renderBatch()}));
  }
- $('batch-sources').textContent=batchSources.length?'Выбрать папки ('+batchSources.length+')':'Выбрать папки';
- $('batch-clear').disabled=!batchSources.length||batchSaving;
- $('batch-submit').disabled=!batchSources.length||!target||batchSaving;
- $('batch-submit').textContent=batchSaving?'Создаём…':'Создать задания ('+batchSources.length+')';
+ $('batch-sources').textContent=count?'Выбрать файлы и папки ('+count+')':'Выбрать файлы и папки';
+ $('batch-clear').disabled=!count||batchSaving;
+ $('batch-submit').disabled=!count||!target||batchSaving;
+ $('batch-submit').textContent=batchSaving?'Создаём…':'Создать задания ('+count+')';
  $('batch-mode-hint').textContent=modeDescription(f.elements.mode.value);limitHint('batch');
 }
 async function openBatch(root='',choose=false){
  if(batchSaving)return;
  const f=$('batch-form');f.reset();$('batch-limits').open=false;batchRoot=root||(state.remotes[0]?state.remotes[0].name+':':roots()[0])||'';
- batchSources=[];$('batch-error').hidden=true;renderBatch();$('batch-dialog').showModal();
+ batchSources=[];batchRootFiles=false;$('batch-error').hidden=true;renderBatch();$('batch-dialog').showModal();
  if(choose)await browse('batch_sources',batchRoot);
 }
 function renderPending(){
  const list=$('browse-picked');list.replaceChildren();
+ const selected=pendingSources.length>0||pendingRootFiles;
+ $('browse-root-files').checked=pendingRootFiles;
  for(const path of pendingSources)list.append(batchRow(path,'',()=>{pendingSources=pendingSources.filter(p=>p!==path);renderPending()}));
- $('browse-count').textContent='Выбрано: '+pendingSources.length+' / 30';
- $('browse-root').disabled=pendingSources.length>0;
- $('browse-clear').disabled=!pendingSources.length;
- $('browse-select').disabled=!pendingSources.length||!browsePath;
+ $('browse-count').textContent='Папок: '+pendingSources.length+' / 30'+(pendingRootFiles?' · Файлы в корне':'');
+ $('browse-root').disabled=selected;
+ $('browse-clear').disabled=!selected;
+ $('browse-select').disabled=!selected||!browsePath;
  $('browse-list').querySelectorAll('input[data-folder]').forEach(c=>{c.checked=pendingSources.includes(c.dataset.folder)});
 }
 async function browse(field,value){
  browseField=field;const multi=field==='batch_sources';const available=roots();const select=$('browse-root');
  select.replaceChildren(...available.map(r=>{const o=el('option','',r);o.value=r;return o}));
  let p=value||available[0];if(!p)throw Error('Нет доступных каталогов.');
- if(multi){pendingSources=batchSources.slice();pendingRoot=batchRoot||rootFor(p)||available[0];p=pendingRoot}
- select.value=rootFor(p)||available[0];select.disabled=multi&&pendingSources.length>0;
- $('browse-multi').hidden=!multi;$('browse-select').hidden=!field;$('browse-select').textContent=multi?'Выбрать отмеченные папки':'Выбрать каталог';
+ if(multi){pendingSources=batchSources.slice();pendingRootFiles=batchRootFiles;pendingRoot=batchRoot||rootFor(p)||available[0];p=pendingRoot}
+ select.value=rootFor(p)||available[0];select.disabled=multi&&(pendingSources.length>0||pendingRootFiles);
+ $('browse-multi').hidden=!multi;$('browse-select').hidden=!field;$('browse-select').textContent=multi?'Выбрать отмеченное':'Выбрать каталог';
  $('browse-dialog').showModal();await loadDirs(p);
 }
 async function loadDirs(path){
  const request=++browseRequest,multi=browseField==='batch_sources';browsePath='';
  $('browse-path').value=path;$('browse-list').replaceChildren(el('div','empty','Загрузка…'));
- $('browse-select').disabled=true;$('mkdir-submit').disabled=true;
+ $('browse-select').disabled=true;$('mkdir-submit').disabled=true;$('browse-root-files').disabled=true;
  try{
-  if(multi&&pendingSources.length&&rootFor(path)!==pendingRoot)throw Error('Сначала очистите выбор, чтобы сменить хранилище.');
+  if(multi&&(pendingSources.length||pendingRootFiles)&&rootFor(path)!==pendingRoot)throw Error('Сначала очистите выбор, чтобы сменить хранилище.');
   const d=await api('dirs?path='+encodeURIComponent(path));
   if(request!==browseRequest||!$('browse-dialog').open)return;
   const root=rootFor(d.path);if(!root)throw Error('Каталог вне доступных хранилищ.');
-  if(multi&&pendingSources.length&&root!==pendingRoot)throw Error('Сначала очистите выбор, чтобы сменить хранилище.');
+  if(multi&&(pendingSources.length||pendingRootFiles)&&root!==pendingRoot)throw Error('Сначала очистите выбор, чтобы сменить хранилище.');
   browsePath=d.path;$('browse-path').value=d.path;$('browse-root').value=root;
-  if(multi&&!pendingSources.length)pendingRoot=root;
+  if(multi&&!pendingSources.length&&!pendingRootFiles)pendingRoot=root;
   const list=$('browse-list');list.replaceChildren();if(!d.dirs.length)list.append(el('div','empty','Нет подкаталогов.'));
   for(const n of d.dirs){
    const path=FolderPaths.join(d.path,n),open=btn('📁 '+n,()=>loadDirs(path),'secondary');
@@ -207,7 +211,7 @@ async function loadDirs(path){
    row.append(check,open);list.append(row);
   }
   if(d.truncated)list.append(el('div','empty','Показаны первые 2000 каталогов.'));
-  $('browse-select').disabled=false;$('mkdir-submit').disabled=false;if(multi)renderPending();
+  $('browse-select').disabled=false;$('mkdir-submit').disabled=false;if(multi){$('browse-root-files').disabled=false;renderPending()}
  }catch(e){
   if(request!==browseRequest||!$('browse-dialog').open)return;
   $('browse-list').replaceChildren(diagnostic(el('div','empty notice error'),e.message));if(multi)renderPending();throw e
@@ -220,15 +224,15 @@ $('job-new').onclick=()=>openJob();
 $('batch-new').onclick=()=>safe(()=>openBatch());
 $('batch-sources').onclick=()=>safe(()=>browse('batch_sources',batchRoot));
 $('batch-target').onclick=()=>safe(()=>browse('batch_target',$('batch-form').elements.target.value||state.roots[0]));
-$('batch-clear').onclick=()=>{batchSources=[];renderBatch()};
+$('batch-clear').onclick=()=>{batchSources=[];batchRootFiles=false;renderBatch()};
 $('batch-form').elements.target.oninput=renderBatch;
 $('batch-form').elements.mode.onchange=renderBatch;
 $('batch-dialog').addEventListener('cancel',e=>{if(batchSaving)e.preventDefault()});
 $('batch-form').onsubmit=e=>{
- e.preventDefault();if(batchSaving||!batchSources.length)return;
+ e.preventDefault();if(batchSaving||(!batchSources.length&&!batchRootFiles))return;
  const f=e.currentTarget,data=Object.fromEntries(new FormData(f));
- data.target=data.target.trim();data.source_root=batchRoot;data.sources=batchSources.slice();
- if(!confirm('Создать '+data.sources.length+' заданий и недостающие папки назначения? Файлы пока не синхронизируются.'))return;
+ data.target=data.target.trim();data.source_root=batchRoot;data.sources=batchSources.slice();data.root_files=batchRootFiles;
+ if(!confirm('Создать '+(data.sources.length+Number(data.root_files))+' заданий и недостающие папки назначения? Файлы пока не синхронизируются.'))return;
  batchSaving=true;$('batch-error').hidden=true;renderBatch();
  for(const control of f.querySelectorAll('input,select,button'))control.disabled=true;
  safe(async()=>{
@@ -249,11 +253,12 @@ document.querySelectorAll('.browse').forEach(b=>b.onclick=()=>safe(()=>browse(b.
 $('browse-root').onchange=()=>safe(()=>loadDirs($('browse-root').value));
 $('browse-go').onclick=()=>safe(()=>loadDirs($('browse-path').value));
 $('browse-up').onclick=()=>safe(()=>{const base=$('browse-root').value;if(!browsePath)return loadDirs(base);if(browsePath===base)return;const p=browsePath.lastIndexOf('/');let parent=p<0?base:browsePath.slice(0,p);if(parent!==base&&!parent.startsWith(FolderPaths.prefix(base)))parent=base;return loadDirs(parent)});
-$('browse-clear').onclick=()=>{pendingSources=[];pendingRoot=$('browse-root').value;renderPending()};
+$('browse-root-files').onchange=()=>{pendingRootFiles=$('browse-root-files').checked;renderPending()};
+$('browse-clear').onclick=()=>{pendingSources=[];pendingRootFiles=false;pendingRoot=$('browse-root').value;renderPending()};
 $('browse-dialog').addEventListener('close',()=>{browseRequest++});
 $('browse-select').onclick=()=>{
  if(!browsePath)return;
- if(browseField==='batch_sources'){batchRoot=pendingRoot;batchSources=pendingSources.slice();renderBatch()}
+ if(browseField==='batch_sources'){batchRoot=pendingRoot;batchSources=pendingSources.slice();batchRootFiles=pendingRootFiles;renderBatch()}
  else if(browseField==='batch_target'){$('batch-form').elements.target.value=browsePath;renderBatch()}
  else if(browseField)$('job-form').elements[browseField].value=browsePath;
  $('browse-dialog').close();

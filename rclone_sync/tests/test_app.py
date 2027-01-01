@@ -144,6 +144,84 @@ class RcloneSyncTests(unittest.TestCase):
             self.assertEqual((Path(j["target"]) / "example.txt").read_text(),
                              j["source"].split(":", 1)[1])
 
+    def test_root_files_and_folder_jobs_can_coexist(self):
+        for folder in ("Selected", "Other"):
+            (self.source / folder).mkdir()
+            (self.source / folder / "inside").write_text(folder)
+        (self.source / "root.txt").write_text("root file")
+        (self.target / "Other").mkdir()
+        (self.target / "Other" / "keep").write_text("keep")
+        self.c.import_config("[google]\ntype = alias\nremote = " + str(self.source) + "\n")
+        data = dict(source_root="google:", target=str(self.target), mode="sync", max_delete=10)
+        child = self.c.put_jobs_batch({**data, "sources": ["google:Selected"]})[0]
+        j = self.c.put_jobs_batch({**data, "sources": [], "root_files": True})[0]
+        self.assertEqual(j["scope"], "files")
+        self.assertEqual(j["source"], "google:")
+        self.assertEqual(j["target"], str(self.target))
+        self.assertEqual(self.app.Controller().get(j["id"])["scope"], "files")
+        self.assertEqual(child["scope"], "tree")
+        with self.assertRaises(ValueError):
+            self.c.put_jobs_batch({**data, "sources": [], "root_files": True})
+        with self.assertRaises(ValueError):
+            self.c.put_job({**j, "scope": "tree"})
+        (self.target / "extra.txt").write_text("extra")
+        for kind, expected in (("preview", "preview_ok"), ("run", "success")):
+            self.assertEqual(self.run_job(j, kind)["status"], expected, self.c.tail(j["id"]))
+        self.assertEqual((self.target / "root.txt").read_text(), "root file")
+        self.assertFalse((self.target / "extra.txt").exists())
+        self.assertFalse((self.target / "Selected" / "inside").exists())
+        self.assertFalse((self.target / "Other" / "inside").exists())
+        self.assertEqual((self.target / "Other" / "keep").read_text(), "keep")
+        # A nonempty excluded subfolder does not make an empty root safe to mirror.
+        (self.source / "root.txt").unlink()
+        self.assertEqual(self.run_job(j, "run")["status"], "error", self.c.tail(j["id"]))
+        self.assertTrue((self.target / "root.txt").exists())
+        self.assertIn("Empty source", self.c.tail(j["id"]))
+
+    def test_root_files_mixed_batch_and_scope_change(self):
+        (self.source / "A").mkdir()
+        self.c.import_config("[google]\ntype = alias\nremote = " + str(self.source) + "\n")
+        jobs = self.c.put_jobs_batch(dict(source_root="google:", sources=["google:A"],
+            root_files=True, target=str(self.target), mode="copy"))
+        self.assertEqual([j["scope"] for j in jobs], ["tree", "files"])
+        self.assertFalse(jobs[1]["enabled"])
+        self.c.delete_job(jobs[0]["id"])
+        j = jobs[1]
+        (self.source / "root.txt").touch()
+        self.assertEqual(self.run_job(j, "preview")["status"], "preview_ok", self.c.tail(j["id"]))
+        self.c.schedule(j["id"], True)
+        changed = self.c.put_job({**self.c.get(j["id"]), "scope": "tree"})
+        self.assertFalse(changed["enabled"])
+        self.assertFalse(changed["previewed"])
+        self.assertFalse(changed["initialized"])
+
+    def test_real_root_files_bisync_when_supported(self):
+        if "--resync-mode" not in subprocess.check_output(["rclone","bisync","--help"], text=True):
+            self.skipTest("Test requires a recent rclone with --resync-mode")
+        for path in (self.source, self.target):
+            (path / "sub").mkdir()
+        (self.source / "sub" / "source-only").write_text("source")
+        (self.target / "sub" / "target-only").write_text("target")
+        (self.source / "first").write_text("first")
+        (self.target / "second").write_text("second")
+        self.c.import_config("[google]\ntype = alias\nremote = " + str(self.source) + "\n")
+        jobs = self.c.put_jobs_batch(dict(source_root="google:", sources=["google:sub"],
+            root_files=True, target=str(self.target), mode="bisync", max_delete=50))
+        j = jobs[1]
+        self.c.prepare_markers(j["id"])
+        self.assertEqual(self.run_job(j, "preview")["status"], "preview_ok", self.c.tail(j["id"]))
+        self.assertFalse((self.target / "first").exists())
+        self.assertEqual(self.run_job(j, "initialize")["status"], "success", self.c.tail(j["id"]))
+        self.assertTrue((self.source / "second").exists())
+        self.assertTrue((self.target / "first").exists())
+        (self.source / "third").write_text("third")
+        (self.target / "fourth").write_text("fourth")
+        self.assertEqual(self.run_job(j, "run")["status"], "success", self.c.tail(j["id"]))
+        self.assertTrue((self.source / "fourth").exists())
+        self.assertTrue((self.target / "third").exists())
+        self.assertEqual(sorted(x.name for x in (self.source / "sub").iterdir()), ["source-only"])
+        self.assertEqual(sorted(x.name for x in (self.target / "sub").iterdir()), ["target-only"])
+
     def test_batch_rejects_parent_child_duplicate_and_same_tree_before_mkdir(self):
         (self.source / "A" / "B").mkdir(parents=True)
         (self.source / "C").mkdir()

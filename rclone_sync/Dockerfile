@@ -3,7 +3,7 @@ FROM python:3.12-alpine3.22
 RUN apk add --no-cache ca-certificates tzdata
 COPY --from=rclone /usr/local/bin/rclone /usr/local/bin/rclone
 WORKDIR /app
-COPY app.py /app/app.py
+COPY app.py auto_sync.py /app/
 COPY web /app/web
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
 EXPOSE 8099

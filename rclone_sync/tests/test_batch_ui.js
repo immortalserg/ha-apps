@@ -29,7 +29,7 @@ test('batch UI selects nested folders, chooses destination and submits disabled 
  const nodes=new Map(), get=id=>{if(!nodes.has(id))nodes.set(id,new Element('div',id));return nodes.get(id)};
  const dirs={'google:':['Documents','Projects','Other'],'google:Projects':['2026'],'/share':['GoogleDrive'],'/share/GoogleDrive':[]};
  let submitted=null;
- const state={jobs:[],remotes:[{name:'google',type:'alias'}],roots:['/share'],active:null,setup:null};
+ const state={jobs:[],remotes:[{name:'google',type:'drive'}],roots:['/share'],active:null,setup:null};
  const context=vm.createContext({
   FolderPaths, document:{getElementById:get,createElement:t=>new Element(t),querySelectorAll:()=>[]},
   fetch:async(url,opts)=>{
@@ -74,11 +74,41 @@ test('batch UI selects nested folders, chooses destination and submits disabled 
  await vm.runInContext("browse('batch_target','/share/GoogleDrive')",context);
  get('browse-select').onclick();
  assert.equal(get('batch-submit').disabled,false);
+ const form=get('batch-form');form.elements.mode.value='bisync';form.elements.mode.onchange();
+ assert.equal(form.elements.watch_local.disabled,false);assert.equal(form.elements.watch_drive.disabled,false);
+ form.elements.watch_local.checked=true;form.elements.watch_drive.checked=true;form.elements.periodic.checked=false;
+ form.elements.watch_delay.value='15';form.elements.drive_interval.value='30';
+ form.elements.watch_local.onchange();
  get('batch-form').onsubmit({preventDefault(){},currentTarget:get('batch-form')});
  await new Promise(resolve=>setImmediate(resolve));
  assert.deepEqual(submitted.sources,[]);
  assert.equal(submitted.root_files,true);
  assert.equal(submitted.target,'/share/GoogleDrive');
+ assert.equal(submitted.watch_local,true);assert.equal(submitted.watch_drive,true);assert.equal(submitted.periodic,false);assert.equal(submitted.watch_delay,'15');
+});
+
+test('root job defaults to full tree and exclusion picker saves literal file and folder paths',async()=>{
+ const nodes=new Map(), get=id=>{if(!nodes.has(id))nodes.set(id,new Element('div',id));return nodes.get(id)};
+ const fixture={jobs:[],remotes:[{name:'google',type:'drive'}],roots:['/share'],active:null,setup:null};
+ const context=vm.createContext({
+  FolderPaths,document:{getElementById:get,createElement:t=>new Element(t),querySelectorAll:()=>[]},
+  fetch:async(url)=>{if(url==='./api/state')return {ok:true,json:async()=>fixture};
+   if(url.startsWith('./api/entries?path=')){const path=decodeURIComponent(url.slice('./api/entries?path='.length));assert.equal(path,'google:');return {ok:true,json:async()=>({path,entries:[{name:'Archive',dir:true},{name:'file [1].txt',dir:false}]})}}
+   throw Error(url)},
+  FormData:class{constructor(form){this.values=Object.entries(form.elements).map(([k,v])=>[k,v.value])} [Symbol.iterator](){return this.values[Symbol.iterator]()}},
+  setInterval:()=>0,clearInterval:()=>{},confirm:()=>true,alert:m=>{throw Error(m)}
+ });
+ vm.runInContext(fs.readFileSync(require.resolve('../web/app.js'),'utf8'),context);
+ await new Promise(resolve=>setImmediate(resolve));
+ vm.runInContext("openRootJob(state.remotes[0])",context);
+ const f=get('job-form');f.elements.mode.value='bisync';f.elements.target.value='/share/GoogleDrive';
+ assert.equal(f.elements.source.value,'google:');assert.equal(f.elements.scope.value,'tree');
+ await vm.runInContext("openExclusions()",context);
+ for(const row of get('exclude-list').children){const check=row.children[0];check.checked=true;check.onchange()}
+ get('exclude-apply').onclick();
+ assert.equal(f.elements.exclude_paths.value,'Archive/\nfile [1].txt');
+ const data=vm.runInContext("jobData($('job-form'))",context);
+ assert.deepEqual(Array.from(data.exclusions),['Archive/','file [1].txt']);assert.equal(data.scope,'tree');
 });
 
 test('job cards expose one state-dependent action, journal and additional actions',async()=>{

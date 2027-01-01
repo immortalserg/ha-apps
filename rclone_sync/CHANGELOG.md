@@ -1,3 +1,13 @@
+# 0.4.0
+
+- Default storage sync creates one full-root job, including future files and folders. Exclude individual files or entire folders using a web picker or literal relative paths. Apply exclusions on both sides and require a new preview and Bisync initialization when filters change.
+
+- Optional automatic synchronization on local filesystem changes and Google Drive Changes API events; per-job debounce and cloud polling interval.
+- Native recursive Linux inotify with a metadata polling fallback for network mounts or unavailable watches; respect root-files-only selection.
+- Reuse existing rclone OAuth credentials, group change polling per remote, coalesce events, avoid overlapping transfers, retain pending changes during active runs, and retry temporary API errors.
+- Optional periodic backup schedule, startup reconciliation, monitor health and last trigger in the web interface. Existing jobs retain their settings and initialization.
+- Add native event, mocked Drive API, and real automatic rclone copy regression tests.
+
 # 0.3.3
 
 - Select files directly in the storage root independently of its folders, including alongside existing folder jobs.

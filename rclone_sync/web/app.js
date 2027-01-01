@@ -4,6 +4,7 @@ let state={jobs:[],remotes:[],roots:[],active:null,setup:null}, logId=null, brow
 let setupKey='', editingRemote=null, providers=[], setupSubmitting=false, oauthWatch=null, checkingRemote=null;
 let batchRoot='', batchSources=[], batchRootFiles=false, pendingRoot='', pendingSources=[], pendingRootFiles=false, batchSaving=false, browseRequest=0;
 let pendingJob=null, actionSubject=null, actionRenderKey='';
+let editingJob=null, excludePending=[], excludeRoot='', excludePath='', excludeRequest=0;
 const REDIRECT_ORIGIN_KEY='rclone-sync.google-oauth-origin';
 function redirectPreference(){try{return localStorage.getItem(REDIRECT_ORIGIN_KEY)||''}catch{return ''}}
 function rememberRedirect(uri){try{localStorage.setItem(REDIRECT_ORIGIN_KEY,new URL(uri).origin)}catch{}}
@@ -34,9 +35,13 @@ function moreButton(kind,id){
  b.setAttribute('aria-label','Дополнительные действия');b.title='Дополнительные действия';return b
 }
 async function toggleSchedule(j){
- if(!j.enabled&&!confirm('Включить автоматическую синхронизацию каждые '+j.interval+' мин? Изменения и удаления будут выполняться без ручного подтверждения.'))return;
+ if(!j.enabled&&!confirm('Включить автоматическую синхронизацию: '+autoLabel(j)+'? Изменения и удаления будут выполняться без ручного подтверждения.'))return;
  await post('schedule',{id:j.id,enabled:!j.enabled},j.enabled?'Автоматическая синхронизация выключена.':'Автоматическая синхронизация включена.');
 }
+function autoLabel(j){
+ const parts=[];if(j.watch_local)parts.push('локальные изменения');if(j.watch_drive)parts.push('Google Drive');if(j.periodic!==false)parts.push('каждые '+j.interval+' мин');return parts.join(' · ')||'не настроено'
+}
+function triggerLabel(v){return (v||'').split('+').map(x=>({local:'локальные изменения',drive:'Google Drive',schedule:'расписание',manual:'вручную'})[x]||'').filter(Boolean).join(' + ')}
 function primaryJob(j){
  const busy=busyJobs();
  if(state.active===j.id)return btn('Остановить',()=>post('stop',{},'Остановка…'),'danger');
@@ -70,6 +75,7 @@ function renderActions(){
   add('Изменить настройки',()=>openJob(j),'secondary',busy);
   add('Удалить задание',async()=>{if(confirm('Удалить только задание? Файлы не удаляются.'))await post('delete_job',{id:j.id},'Задание удалено.')},'danger',busy);
  }else{
+  add('Выбрать отдельные папки',()=>openBatch(item.name+':',true),'secondary',busy);
   add('Проверить доступ',()=>checkRemote(item),'secondary',busy||checkingRemote!==null);
   add('Настроить хранилище',()=>openSetup(item),'secondary',busy);
   add('Удалить хранилище',async()=>{if(confirm('Удалить настройки хранилища '+item.name+'? Файлы в облаке не удаляются.'))await post('remove_remote',{name:item.name},'Хранилище удалено.')},'danger',busy);
@@ -85,16 +91,19 @@ function render(){
  for(const remote of state.remotes){
   const row=el('div','entry'),top=el('div','top'),text=el('div'),actions=el('div','actions');
   text.append(el('div','entry-title',remote.name),el('div','remote-type',remote.type));
-  actions.append(btn('Синхронизировать',()=>openBatch(remote.name+':',true),'primary',busyJobs()),
+  actions.append(btn('Синхронизировать',()=>openRootJob(remote),'primary',busyJobs()),
    btn('Обзор',()=>browse(null,remote.name+':'),'secondary',busyJobs()),moreButton('remote',remote.name));
   top.append(text,actions);row.append(top);r.append(row)
  }
  const jobs=$('jobs');jobs.replaceChildren();
  if(!state.jobs.length)jobs.append(el('div','empty','Создайте и проверьте задание.'));
  for(const j of state.jobs){
-  const row=el('article','entry'),top=el('div','top'),text=el('div');text.append(el('div','entry-title',j.name),el('div','entry-meta',modes[j.mode]+(j.scope==='files'?' · Только файлы':'')+' · каждые '+j.interval+' мин'+(j.enabled?' · расписание включено':' · расписание выключено')));top.append(text,el('div','pill'+(['error','cancelled','interrupted'].includes(j.status)?' error':''),statuses[j.status]||j.status));row.append(top);
+  const row=el('article','entry'),top=el('div','top'),text=el('div');text.append(el('div','entry-title',j.name),el('div','entry-meta',modes[j.mode]+(j.scope==='files'?' · Только файлы':'')+' · '+autoLabel(j)+(j.enabled?' · включено':' · выключено')));top.append(text,el('div','pill'+(['error','cancelled','interrupted'].includes(j.status)?' error':''),statuses[j.status]||j.status));row.append(top);
   const paths=el('div','paths');paths.append(el('span','',j.source),el('span','',(j.mode==='bisync'?'↔':'→')+' '+j.target));row.append(paths);
-  row.append(el('div','entry-meta','Последний запуск: '+date(j.last_run)+(j.enabled?' · следующий: '+date(j.next_run):'')+(j.mode==='bisync'?(j.initialized?' · Bisync готов':' · Требуется инициализация'):'')));
+  row.append(el('div','entry-meta','Последний запуск: '+date(j.last_run)+(j.last_trigger?' · '+triggerLabel(j.last_trigger):'')+(j.enabled&&j.next_run?' · по расписанию: '+date(j.next_run):'')+(j.mode==='bisync'?(j.initialized?' · Bisync готов':' · Требуется инициализация'):'')));
+  if(j.exclusions?.length)row.append(el('div','entry-meta','Исключено: '+j.exclusions.length));
+  if(j.enabled&&j.auto_pending)row.append(el('div','entry-meta','Ожидает автоматического запуска: '+date(j.auto_pending)));
+  if(j.enabled)for(const m of Object.values(j.monitor_status||{}))row.append(el('div',m.warning?'entry-meta monitor-warning':'entry-meta',m.message));
   const a=el('div','job-actions');
   a.append(primaryJob(j),btn('Журнал',()=>openLog(j)),moreButton('job',j.id));
   row.append(a);jobs.append(row)
@@ -118,7 +127,68 @@ async function run(j,kind){
 }
 async function openLog(j){logId=j.id;$('log-title').textContent='Журнал: '+j.name;$('log-panel').hidden=false;await updateLog();$('log-panel').scrollIntoView({behavior:'smooth'})}
 async function updateLog(){const data=await api('log?id='+encodeURIComponent(logId));const p=$('log-content');if(p.textContent!==data.text){p.textContent=data.text||'Журнал пока пуст.';p.scrollTop=p.scrollHeight}}
-function openJob(j){const f=$('job-form');f.reset();$('job-title').textContent=j?'Изменить задание':'Новое задание';if(j)for(const k of ['id','name','mode','source','target','interval','max_delete'])f.elements[k].value=j[k];f.elements.scope.value=j?.scope||'tree';$('job-limits').open=false;modeHint();$('job-dialog').showModal()}
+function exclusionLines(value){return [...new Set(String(value||'').split(/\r?\n/).filter(p=>p.length))]}
+function exclusionSummary(){
+ const f=$('job-form'),count=exclusionLines(f.elements.exclude_paths.value).length;
+ $('job-exclusions-summary').textContent='Исключения'+(count?' · '+count:'');
+}
+function openJob(j){
+ const f=$('job-form');f.reset();editingJob=j||null;$('job-title').textContent=j?'Изменить задание':'Новое задание';
+ if(j)for(const k of ['id','name','mode','source','target','interval','max_delete'])f.elements[k].value=j[k];
+ f.elements.scope.value=j?.scope||'tree';f.elements.exclude_paths.value=(j?.exclusions||[]).join('\n');
+ $('job-exclusions').open=!!j?.exclusions?.length;exclusionSummary();setAuto('job',j);$('job-limits').open=false;modeHint();$('job-dialog').showModal()
+}
+function openRootJob(remote){
+ openJob();const f=$('job-form');f.elements.name.value=remote.name;f.elements.source.value=remote.name+':';
+ f.elements.scope.value='tree';$('job-title').textContent='Синхронизация хранилища';$('job-exclusions').open=true;autoUi('job')
+}
+function exclusionAncestor(relative){return excludePending.some(p=>p.endsWith('/')&&relative.startsWith(p)&&p!==relative)}
+function renderExcludeCount(){$('exclude-count').textContent='Исключено: '+excludePending.length+' / 200'}
+async function loadExclusions(path){
+ const request=++excludeRequest;excludePath='';const list=$('exclude-list');list.replaceChildren(el('div','empty','Загрузка…'));
+ $('exclude-up').disabled=true;$('exclude-apply').disabled=true;
+ try{
+  if(path!==excludeRoot)FolderPaths.relative(path,excludeRoot);
+  const d=await api('entries?path='+encodeURIComponent(path));
+  if(request!==excludeRequest||!$('exclude-dialog').open)return;
+  if(path===excludeRoot)excludeRoot=d.path;else if(d.path!==excludeRoot)FolderPaths.relative(d.path,excludeRoot);
+  excludePath=d.path;$('exclude-path').value=d.path;$('exclude-up').disabled=d.path===excludeRoot;list.replaceChildren();
+  if(!d.entries.length)list.append(el('div','empty','Нет файлов и папок.'));
+  for(const entry of d.entries){
+   const full=FolderPaths.join(d.path,entry.name),relative=FolderPaths.relative(full,excludeRoot)+(entry.dir?'/':'');
+   const row=el('div','folder-row'),check=el('input');check.type='checkbox';check.setAttribute('aria-label','Исключить '+entry.name);
+   check.checked=excludePending.includes(relative)||exclusionAncestor(relative);check.disabled=exclusionAncestor(relative);
+   check.onchange=()=>{
+    if(check.checked&&!excludePending.includes(relative)){
+     if(excludePending.length>=200){check.checked=false;alert('Можно исключить до 200 элементов.');return}
+     excludePending.push(relative);
+    }else if(!check.checked){excludePending=excludePending.filter(p=>p!==relative)}
+    renderExcludeCount()
+   };
+   const item=btn((entry.dir?'📁 ':'📄 ')+entry.name,()=>entry.dir?safe(()=>loadExclusions(full)):(check.disabled?null:(check.checked=!check.checked,check.onchange())),'secondary');
+   row.append(check,item);list.append(row);
+  }
+  if(d.truncated)list.append(el('div','empty','Показаны первые 2000 элементов. Остальные можно указать вручную.'));
+  $('exclude-apply').disabled=false;
+ }catch(e){if(request===excludeRequest&&$('exclude-dialog').open){list.replaceChildren(diagnostic(el('div','empty notice error'),e.message));throw e}}
+}
+async function openExclusions(){
+ const f=$('job-form'),source=f.elements.source.value.trim(),target=f.elements.target.value.trim();
+ const paths=[...new Set([source,target].filter(Boolean))];if(!paths.length)throw Error('Сначала укажите источник или назначение.');
+ excludePending=exclusionLines(f.elements.exclude_paths.value);const select=$('exclude-side');
+ select.replaceChildren(...paths.map(p=>{const o=el('option','',p);o.value=p;return o}));
+ excludeRoot=paths[0];select.value=excludeRoot;renderExcludeCount();$('exclude-dialog').showModal();await loadExclusions(excludeRoot)
+}
+$('exclude-open').onclick=()=>safe(openExclusions);
+$('job-form').elements.exclude_paths.oninput=exclusionSummary;
+$('exclude-side').onchange=()=>{excludeRoot=$('exclude-side').value;safe(()=>loadExclusions(excludeRoot))};
+$('exclude-up').onclick=()=>safe(()=>{if(!excludePath||excludePath===excludeRoot)return;const relative=FolderPaths.relative(excludePath,excludeRoot),i=relative.lastIndexOf('/');return loadExclusions(i<0?excludeRoot:FolderPaths.join(excludeRoot,relative.slice(0,i)))});
+$('exclude-dialog').addEventListener('close',()=>{excludeRequest++});
+$('exclude-apply').onclick=()=>{$('job-form').elements.exclude_paths.value=excludePending.sort().join('\n');exclusionSummary();$('exclude-dialog').close()};
+function jobData(f){
+ const data=autoData(f,Object.fromEntries(new FormData(f)));
+ data.exclusions=exclusionLines(f.elements.exclude_paths.value);delete data.exclude_paths;return data
+}
 function modeDescription(v){return v==='copy'?'Копирует новые и изменённые файлы. Лишние файлы назначения сохраняются.':v==='sync'?'Назначение становится зеркалом источника: лишние файлы могут удаляться. Пустой источник блокируется.':'Изменения распространяются в обе стороны. Перед первым запуском кнопка «Проверить» подготовит защитные маркеры RCLONE_TEST и выполнит Dry Run. После ошибки расписание выключается.'}
 function limitHint(prefix){
  const form=$(prefix+'-form'),mode=form.elements.mode.value,input=form.elements.max_delete;
@@ -129,7 +199,30 @@ function limitHint(prefix){
  $(prefix+'-limit-label').textContent=percent?'Лимит удалений (%)':'Лимит удалений (файлов за запуск)';
  $(prefix+'-limit-help').textContent=percent?'Если с одной стороны исчезнет больше указанного процента файлов, Bisync остановится, чтобы массовое удаление не распространилось. Не защищает от перезаписи при первом запуске.':'Если удалений больше лимита, Sync остановится. Часть файлов может быть удалена до остановки.';
 }
-function modeHint(){$('mode-hint').textContent=modeDescription($('job-form').elements.mode.value);limitHint('job')}
+function setAuto(prefix,j){
+ const f=$(prefix+'-form'),v=j||{};
+ f.elements.watch_local.checked=!!v.watch_local;f.elements.watch_drive.checked=!!v.watch_drive;
+ f.elements.periodic.checked=v.periodic!==false;
+ f.elements.watch_delay.value=v.watch_delay||10;f.elements.drive_interval.value=v.drive_interval||30;
+ $(prefix+'-auto').open=!!(v.watch_local||v.watch_drive);
+}
+function autoUi(prefix){
+ const f=$(prefix+'-form'),source=prefix==='batch'?batchRoot:f.elements.source.value.trim(),target=f.elements.target.value.trim();
+ const paths=f.elements.mode.value==='bisync'?[source,target]:[source];
+ const local=paths.some(p=>p.startsWith('/')),drive=paths.some(p=>state.remotes.some(r=>r.type==='drive'&&p.startsWith(r.name+':')));
+ f.elements.watch_local.disabled=!local;f.elements.watch_drive.disabled=!drive;
+ if(!local)f.elements.watch_local.checked=false;if(!drive)f.elements.watch_drive.checked=false;
+ $(prefix+'-watch-options').hidden=!(f.elements.watch_local.checked||f.elements.watch_drive.checked);
+ const parts=[];if(f.elements.watch_local.checked)parts.push('локальный диск');if(f.elements.watch_drive.checked)parts.push('Google Drive');if(f.elements.periodic.checked)parts.push('расписание');
+ $(prefix+'-auto-summary').textContent='Автозапуск · '+(parts.join(', ')||'не выбран');
+}
+function autoData(f,data){
+ for(const key of ['watch_local','watch_drive','periodic'])data[key]=!!f.elements[key].checked;
+ data.watch_delay=f.elements.watch_delay.value||10;data.drive_interval=f.elements.drive_interval.value||30;
+ return data
+}
+function modeHint(){$('mode-hint').textContent=modeDescription($('job-form').elements.mode.value);limitHint('job');autoUi('job')}
+
 async function checkRemote(remote){
  if(checkingRemote!==null)return;
  checkingRemote=remote.name;render();notice('Проверяем доступ к '+remote.name+'…');
@@ -159,11 +252,11 @@ function renderBatch(){
  $('batch-clear').disabled=!count||batchSaving;
  $('batch-submit').disabled=!count||!target||batchSaving;
  $('batch-submit').textContent=batchSaving?'Создаём…':'Создать задания ('+count+')';
- $('batch-mode-hint').textContent=modeDescription(f.elements.mode.value);limitHint('batch');
+ $('batch-mode-hint').textContent=modeDescription(f.elements.mode.value);limitHint('batch');autoUi('batch');
 }
 async function openBatch(root='',choose=false){
  if(batchSaving)return;
- const f=$('batch-form');f.reset();$('batch-limits').open=false;batchRoot=root||(state.remotes[0]?state.remotes[0].name+':':roots()[0])||'';
+ const f=$('batch-form');f.reset();setAuto('batch');$('batch-limits').open=false;batchRoot=root||(state.remotes[0]?state.remotes[0].name+':':roots()[0])||'';
  batchSources=[];batchRootFiles=false;$('batch-error').hidden=true;renderBatch();$('batch-dialog').showModal();
  if(choose)await browse('batch_sources',batchRoot);
 }
@@ -230,7 +323,7 @@ $('batch-form').elements.mode.onchange=renderBatch;
 $('batch-dialog').addEventListener('cancel',e=>{if(batchSaving)e.preventDefault()});
 $('batch-form').onsubmit=e=>{
  e.preventDefault();if(batchSaving||(!batchSources.length&&!batchRootFiles))return;
- const f=e.currentTarget,data=Object.fromEntries(new FormData(f));
+ const f=e.currentTarget,data=autoData(f,Object.fromEntries(new FormData(f)));
  data.target=data.target.trim();data.source_root=batchRoot;data.sources=batchSources.slice();data.root_files=batchRootFiles;
  if(!confirm('Создать '+(data.sources.length+Number(data.root_files))+' заданий и недостающие папки назначения? Файлы пока не синхронизируются.'))return;
  batchSaving=true;$('batch-error').hidden=true;renderBatch();
@@ -245,6 +338,9 @@ $('batch-form').onsubmit=e=>{
  });
 };
 $('job-form').elements.mode.onchange=modeHint;
+$('job-form').elements.source.oninput=()=>autoUi('job');
+$('job-form').elements.target.oninput=()=>autoUi('job');
+for(const prefix of ['job','batch'])for(const key of ['watch_local','watch_drive','periodic'])$(prefix+'-form').elements[key].onchange=()=>autoUi(prefix);
 $('job-form').elements.max_delete.oninput=()=>limitHint('job');
 $('batch-form').elements.max_delete.oninput=()=>limitHint('batch');
 $('log-close').onclick=()=>{logId=null;$('log-panel').hidden=true};
@@ -260,12 +356,12 @@ $('browse-select').onclick=()=>{
  if(!browsePath)return;
  if(browseField==='batch_sources'){batchRoot=pendingRoot;batchSources=pendingSources.slice();batchRootFiles=pendingRootFiles;renderBatch()}
  else if(browseField==='batch_target'){$('batch-form').elements.target.value=browsePath;renderBatch()}
- else if(browseField)$('job-form').elements[browseField].value=browsePath;
+ else if(browseField){$('job-form').elements[browseField].value=browsePath;autoUi('job')}
  $('browse-dialog').close();
 };
 
 $('config-file').onchange=()=>safe(async()=>{const f=$('config-file').files[0];if(f){if(f.size>900000)throw Error('Файл слишком большой');$('import-form').elements.config.value=await f.text()}});
-for(const [id,path,msg] of [['import-form','import','Конфигурация импортирована.'],['job-form','job','Задание сохранено.']]){$(id).onsubmit=e=>{e.preventDefault();const f=e.currentTarget,submit=f.querySelector('[type=submit]');safe(async()=>{submit.disabled=true;try{await post(path,Object.fromEntries(new FormData(f)),msg);f.reset();f.closest('dialog').close()}catch(e){alert(e.message)}finally{submit.disabled=false}})}}
+for(const [id,path,msg] of [['import-form','import','Конфигурация импортирована.'],['job-form','job','Задание сохранено.']]){$(id).onsubmit=e=>{e.preventDefault();const f=e.currentTarget,submit=f.querySelector('[type=submit]'),data=path==='job'?jobData(f):Object.fromEntries(new FormData(f));if(path==='job'&&editingJob?.initialized&&JSON.stringify([...data.exclusions].sort())!==JSON.stringify([...(editingJob.exclusions||[])].sort())&&!confirm('Изменение исключений требует новой проверки и инициализации Bisync. Автосинхронизация будет приостановлена. Продолжить?'))return;safe(async()=>{submit.disabled=true;try{await post(path,data,msg);f.reset();f.closest('dialog').close()}catch(e){alert(e.message)}finally{submit.disabled=false}})}}
 // The configuration wizard uses only the app API, never a desktop executable.
 async function openSetup(remote=null){
  editingRemote=remote;setupKey='';

@@ -1,6 +1,7 @@
 """Rclone Sync: ingress-only controller; no shell execution or exposed RC API."""
 import configparser
 import contextlib
+import hashlib
 import json
 import ipaddress
 import os
@@ -19,6 +20,8 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit, parse_qs, urlencode
+
+from auto_sync import make_local_watch, drive_changes, DriveError
 
 DATA = Path(os.environ.get("RCLONE_SYNC_DATA", "/data"))
 ROOTS = [Path(p).resolve() for p in os.environ.get("RCLONE_SYNC_ROOTS", "/share:/media").split(":")]
@@ -113,10 +116,49 @@ def job_options(data):
         raise ValueError("Interval: 5–43200 minutes. Deletion limit: 1–100.")
     return mode, minutes, limit
 
-def new_job(name, source, target, mode, minutes, limit, ident=None, scope="tree"):
+AUTO_DEFAULTS = dict(watch_local=False, watch_drive=False, watch_delay=10, drive_interval=30, periodic=True)
+
+def monitored_paths(job):
+    # Copy/Sync are one-way: destination edits must not trigger overwrites.
+    return (job["source"], job["target"]) if job["mode"] == "bisync" else (job["source"],)
+
+def drive_remotes(job, c):
+    names = {path.partition(":")[0] for path in monitored_paths(job) if not path.startswith("/")}
+    return sorted(n for n in names if n in c and c[n].get("type") == "drive" and c[n].get("token"))
+
+def auto_options(data, old, source, target, mode, c):
+    opts = {}
+    for key in ("watch_local", "watch_drive", "periodic"):
+        value = data.get(key, (old or {}).get(key, AUTO_DEFAULTS[key]))
+        if not isinstance(value, bool):
+            raise ValueError("Некорректные настройки автосинхронизации.")
+        opts[key] = value
+    for key, lo, hi in (("watch_delay", 5, 300), ("drive_interval", 15, 600)):
+        try:
+            value = int(data.get(key, (old or {}).get(key, AUTO_DEFAULTS[key])))
+        except (ValueError, TypeError):
+            raise ValueError("Некорректный интервал отслеживания.")
+        if not lo <= value <= hi:
+            raise ValueError("Задержка: 5–300 с. Проверка Google Drive: 15–600 с.")
+        opts[key] = value
+    job = dict(source=source, target=target, mode=mode)
+    if opts["watch_local"] and not any(p.startswith("/") for p in monitored_paths(job)):
+        raise ValueError("Для отслеживания локальных изменений выберите локальный источник или Bisync с локальным каталогом.")
+    if opts["watch_drive"] and not drive_remotes(job, c):
+        raise ValueError("Отслеживание облачных изменений доступно для Google Drive с OAuth на стороне источника или в Bisync.")
+    if not any(opts[k] for k in ("watch_local", "watch_drive", "periodic")):
+        raise ValueError("Выберите хотя бы один способ автоматического запуска.")
+    return opts
+
+def auto_signature(job):
+    return (job["source"], job["target"], job["mode"], job.get("scope", "tree"),
+            tuple(job.get("exclusions", [])), *(job.get(k, v) for k, v in AUTO_DEFAULTS.items()))
+
+def new_job(name, source, target, mode, minutes, limit, ident=None, scope="tree", auto=None):
     return dict(id=ident or uuid.uuid4().hex, name=name, mode=mode, source=source, target=target,
                 interval=minutes, max_delete=limit, scope=scope, enabled=False, previewed=False,
-                initialized=False, status="new", last_run=None, next_run=None, exit_code=None)
+                initialized=False, status="new", last_run=None, next_run=None, exit_code=None, exclusions=[],
+                **(auto or AUTO_DEFAULTS))
 
 def path_parts(value):
     """Compare normalized components, including equivalent remote paths."""
@@ -148,9 +190,41 @@ def jobs_conflict(a, b):
                 return True
     return False
 
-def scope_filters(job):
-    # Include direct files only, not any directory or its contents.
-    return ["--filter", "- /*/", "--filter", "+ /*", "--filter", "- **"] if job.get("scope") == "files" else []
+def exclusion_paths(value, mode):
+    """Literal relative paths, not user-supplied glob syntax or rclone flags."""
+    if not isinstance(value, list) or len(value) > 200:
+        raise ValueError("Можно исключить до 200 папок и файлов.")
+    result = set()
+    for path in value:
+        if not isinstance(path, str) or not path or len(path) > 1024 or any(ord(ch) < 32 or ord(ch) == 127 for ch in path):
+            raise ValueError("Некорректный путь исключения.")
+        parts = path.rstrip("/").split("/")
+        if any(part in ("", ".", "..") or "\\" in part for part in parts) or path.endswith("//"):
+            raise ValueError("Исключения задаются относительно корня задания, без '/' в начале и без '..'.")
+        if mode == "bisync" and path == "RCLONE_TEST":
+            raise ValueError("Нельзя исключать защитный файл Bisync RCLONE_TEST.")
+        result.add(path)
+    return sorted(result)
+
+def literal_glob(path):
+    # Escape rclone glob syntax as literal characters, including trailing spaces
+    # (filter files trim whitespace). Slash is only a path separator.
+    return "".join("\\" + ch if ch in "*?[]{}" else "\\x20" if ch == " " else ch for ch in path)
+
+def scope_filters(job, bisync=False):
+    # For existing root-files jobs, retain their original filter arguments.
+    direct = ["- /*/", "+ /*", "- **"] if job.get("scope") == "files" else []
+    exclusions = job.get("exclusions", [])
+    if not exclusions:
+        return [arg for rule in direct for arg in ("--filter", rule)]
+    rules = ["- /" + literal_glob(path) + ("**" if path.endswith("/") else "") for path in exclusions] + direct
+    # Bisync tracks the contents of its special filters file. The same rules
+    # also guard the source-size check and Copy/Sync.
+    path = DATA / "filters" / (job["id"] + ".txt")
+    content = "\n".join(rules) + "\n"
+    if not path.exists() or path.read_text(encoding="utf-8") != content:
+        atomic(path, content)
+    return ["--filters-file" if bisync else "--filter-from", str(path)]
 
 def command(args):
     return [RCLONE, "--config", str(CONFIG), *args]
@@ -669,6 +743,8 @@ class ConnectionWizard:
             for j in self.ctrl.jobs.values():
                 if any(j[k].startswith(name + ":") for k in ("source", "target")):
                     j.update(enabled=False, previewed=False, initialized=False, next_run=None, status="new")
+                    self.ctrl.pending.pop(j["id"], None)
+                    self.ctrl.monitor_status.pop(j["id"], None)
             self.ctrl.save()
         s["phase"] = "done"
         self.cleanup()
@@ -677,7 +753,7 @@ class ConnectionWizard:
 class Controller:
     def __init__(self):
         DATA.mkdir(parents=True, exist_ok=True)
-        for sub in ("logs", "bisync"):
+        for sub in ("logs", "bisync", "filters"):
             (DATA / sub).mkdir(mode=0o700, exist_ok=True)
         if not CONFIG.exists():
             atomic(CONFIG, "")
@@ -686,9 +762,16 @@ class Controller:
         self.active = None
         self.cancelled = False
         self.stop_event = threading.Event()
+        self.pending = {}
+        self.monitor_status = {}
         self.setup = ConnectionWizard(self)
         self.jobs = json.loads(STATE.read_text()) if STATE.exists() else {}
         for j in self.jobs.values():
+            j.setdefault("exclusions", [])
+            for k, v in AUTO_DEFAULTS.items():
+                j.setdefault(k, v)
+            if not j["periodic"]:
+                j["next_run"] = None
             if j.get("status") == "running":
                 j.update(status="interrupted", enabled=False, previewed=False)
                 if j["mode"] == "bisync":
@@ -778,6 +861,23 @@ class Controller:
                 dirs = [x.rstrip("/") for x in invoke(["lsf", p, "--dirs-only", "--max-depth", "1"]).splitlines() if x]
             return {"path": p, "dirs": dirs[:2000], "truncated": len(dirs) > 2000}
 
+    def list_entries(self, value):
+        """Read only the immediate children for the exclusion picker."""
+        with self.lock:
+            self.idle()
+            p = endpoint(value, config())
+            if p.startswith("/"):
+                with os.scandir(p) as items:
+                    entries = [{"name": e.name, "dir": e.is_dir(follow_symlinks=False)}
+                               for e in items if not e.is_symlink() and (e.is_dir() or e.is_file())]
+            else:
+                data = json.loads(invoke(["lsjson", p, "--max-depth", "1", "--no-modtime", "--no-mimetype"]))
+                entries = [{"name": e["Name"], "dir": bool(e["IsDir"])} for e in data]
+            entries = [e for e in entries if isinstance(e["name"], str) and e["name"] and e["name"] not in (".", "..") and
+                       not any(ch in e["name"] for ch in ("/", "\\")) and not any(ord(ch) < 32 for ch in e["name"])]
+            entries.sort(key=lambda e: (not e["dir"], e["name"].casefold()))
+            return dict(path=p, entries=entries[:2000], truncated=len(entries)>2000)
+
     def mkdir(self, path, name):
         with self.lock:
             self.idle()
@@ -829,17 +929,27 @@ class Controller:
             scope = data.get("scope", (old or {}).get("scope", "tree"))
             if scope not in ("tree", "files"):
                 raise ValueError("Некорректный выбор содержимого.")
-            fields = dict(id=ident, name=name, mode=mode, source=a, target=b, interval=minutes, max_delete=limit, scope=scope)
+            exclusions = exclusion_paths(data.get("exclusions", (old or {}).get("exclusions", [])), mode)
+            auto = auto_options(data, old, a, b, mode, c)
+            fields = dict(id=ident, name=name, mode=mode, source=a, target=b, interval=minutes, max_delete=limit, scope=scope, exclusions=exclusions, **auto)
             for other in self.jobs.values():
-                if other["id"] != ident and (scope == "files" or other.get("scope") == "files" or (old or {}).get("scope") == "files") and jobs_conflict(fields, other):
-                    raise ValueError("Пути пересекаются с существующим заданием. Выберите другой каталог.")
-            changed = not old or old.get("scope", "tree") != scope or any(old[k] != fields[k] for k in ("mode", "source", "target", "max_delete"))
+                if other["id"] != ident and jobs_conflict(fields, other):
+                    # Existing legacy overlapping jobs may edit non-path settings,
+                    # but creating a root job over folder jobs is unsafe.
+                    if not old or any(old.get(k, "tree" if k == "scope" else None) != fields[k] for k in ("source", "target", "mode", "scope")):
+                        raise ValueError("Пути пересекаются с заданием «" + other["name"] + "». Удалите прежнее задание (файлы сохранятся) или выберите другой каталог.")
+            changed = not old or old.get("scope", "tree") != scope or old.get("exclusions", []) != exclusions or any(old[k] != fields[k] for k in ("mode", "source", "target", "max_delete"))
             if changed:
                 fields.update(enabled=False, previewed=False, initialized=False, status="new", last_run=None, next_run=None, exit_code=None)
             else:
                 fields = {**old, **fields}
-                if fields["enabled"] and fields["interval"] != old["interval"]:
+                if not fields["periodic"]:
+                    fields["next_run"] = None
+                elif fields["enabled"] and (fields["interval"] != old["interval"] or not old.get("periodic", True)):
                     fields["next_run"] = time.time() + minutes * 60
+            if changed or not old or auto_signature(old) != auto_signature(fields):
+                self.pending.pop(ident, None)
+                self.monitor_status.pop(ident, None)
             self.jobs[ident] = fields
             self.save()
             return fields
@@ -898,6 +1008,7 @@ class Controller:
                 candidate = dict(source=source, target=target, mode=mode, scope=scope)
                 if any(jobs_conflict(candidate, j) for j in self.jobs.values()):
                     raise ValueError("Пути пересекаются с существующим заданием. Выберите другой каталог.")
+            options = [auto_options(data, None, source, target, mode, c) for source, target, _, _ in pairs]
             # This is an explicit user action. No files are transferred; prepare empty
             # destination directories for preview and bisync markers. Never delete
             # directories on failure (they might already contain files).
@@ -911,8 +1022,8 @@ class Controller:
                 else:
                     invoke(["mkdir", target])
                 endpoint(target, c)
-            jobs = [new_job(relative[-100:], source, target, mode, minutes, limit, scope=scope)
-                    for source, target, relative, scope in pairs]
+            jobs = [new_job(relative[-100:], source, target, mode, minutes, limit, scope=scope, auto=auto)
+                    for (source, target, relative, scope), auto in zip(pairs, options)]
             previous = self.jobs.copy()
             self.jobs.update({j["id"]: j for j in jobs})
             try:
@@ -927,6 +1038,8 @@ class Controller:
             self.idle()
             self.get(ident)
             del self.jobs[ident]
+            self.pending.pop(ident, None)
+            self.monitor_status.pop(ident, None)
             self.save()
 
     def get(self, ident):
@@ -940,10 +1053,12 @@ class Controller:
             if enabled and (not j["previewed"] or (j["mode"] == "bisync" and not j["initialized"])):
                 raise ValueError("Complete the successful preview and, for bisync, initialization first.")
             j["enabled"] = bool(enabled)
-            j["next_run"] = time.time() + j["interval"] * 60 if enabled else None
+            j["next_run"] = time.time() + j["interval"] * 60 if enabled and j.get("periodic", True) else None
+            self.pending.pop(ident, None)
+            self.monitor_status.pop(ident, None)
             self.save()
 
-    def start(self, ident, kind):
+    def start(self, ident, kind, trigger="manual"):
         with self.lock:
             self.idle()
             j = self.get(ident)
@@ -962,13 +1077,18 @@ class Controller:
             self.active, self.cancelled = ident, False
             j["status"] = "running"
             j["last_run"] = stamp()
+            if kind != "preview":
+                self.pending.pop(ident, None)
+                j["last_trigger"] = trigger
             self.save()
             # Copy state: job edits are blocked while active.
             threading.Thread(target=self.worker, args=(dict(j), kind), daemon=True).start()
 
     def build_args(self, j, kind, work_override=None):
         args = [j["mode"], j["source"], j["target"], "--log-level", "INFO", "--stats", "2s", "--stats-one-line"]
-        args += scope_filters(j) if j.get("scope") == "files" else ["--create-empty-src-dirs"]
+        args += scope_filters(j, bisync=j["mode"] == "bisync")
+        if j.get("scope") != "files":
+            args += ["--create-empty-src-dirs"]
         if j["mode"] in ("sync", "bisync"):
             args += ["--max-delete", str(j["max_delete"])]
         if j["mode"] == "bisync":
@@ -988,6 +1108,8 @@ class Controller:
         try:
             with open(path, "w", encoding="utf-8", opener=lambda p, f: os.open(p, f, 0o600)) as out:
                 out.write(f"{stamp()} | {kind} | {j['mode']}\n")
+                if kind != "preview":
+                    out.write("Trigger: " + j.get("last_trigger", "manual") + "\n")
                 out.flush()
                 if j["mode"] == "sync":
                     # Never mirror an apparently empty source, even with dry-run disabled.
@@ -1033,7 +1155,10 @@ class Controller:
                     job["previewed"] = False
                     if job["mode"] == "bisync" and kind != "preview":
                         job["initialized"] = False
-                job["next_run"] = time.time() + job["interval"] * 60 if job["enabled"] else None
+                if not job["enabled"]:
+                    self.pending.pop(ident, None)
+                    self.monitor_status.pop(ident, None)
+                job["next_run"] = time.time() + job["interval"] * 60 if job["enabled"] and job.get("periodic", True) else None
                 self.active = self.process = None
                 self.save()
 
@@ -1054,24 +1179,210 @@ class Controller:
                             os.killpg(p.pid, signal.SIGKILL)
                 threading.Thread(target=escalate, daemon=True).start()
 
+    def watched_jobs(self):
+        with self.lock:
+            return [dict(j) for j in self.jobs.values() if j["enabled"] and j["previewed"]
+                    and (j["mode"] != "bisync" or j["initialized"])]
+
+    def queue_trigger(self, job, reason):
+        with self.lock:
+            current = self.jobs.get(job["id"])
+            if not current or not current["enabled"] or not current["previewed"] or auto_signature(current) != auto_signature(job):
+                return
+            if current["mode"] == "bisync" and not current["initialized"]:
+                return
+            if (reason == "local" and not current.get("watch_local")) or (reason == "drive" and not current.get("watch_drive")):
+                return
+            due = time.time() + current.get("watch_delay", 10)
+            before = self.pending.get(job["id"])
+            reasons = {reason}
+            if before:
+                reasons |= before["reasons"]
+                # Local writes debounce until quiet; repeated cloud notifications
+                # do not indefinitely postpone an already pending reconciliation.
+                if reason != "local":
+                    due = before["due"]
+            self.pending[job["id"]] = dict(due=due, reasons=reasons)
+
+    def report_monitor(self, job, kind, message, warning=False):
+        with self.lock:
+            current = self.jobs.get(job["id"])
+            if current and current["enabled"] and auto_signature(current) == auto_signature(job):
+                self.monitor_status.setdefault(job["id"], {})[kind] = dict(message=message, warning=warning)
+
+    def local_loop(self):
+        watches = {}
+        retry = {}
+        try:
+            while not self.stop_event.is_set():
+                jobs = self.watched_jobs()
+                desired = {(j["id"], path, auto_signature(j)): j for j in jobs if j.get("watch_local")
+                           for path in monitored_paths(j) if path.startswith("/")}
+                for key in set(watches) - set(desired):
+                    watches.pop(key)[0].close()
+                retry = {key: when for key, when in retry.items() if key in desired}
+                for key, job in desired.items():
+                    if self.stop_event.is_set():
+                        break
+                    try:
+                        if key not in watches:
+                            if retry.get(key, 0) > time.monotonic():
+                                continue
+                            watches[key] = make_local_watch(key[1], job.get("scope") == "files", job["mode"] == "bisync", job.get("exclusions", []))
+                            retry.pop(key, None)
+                            # Reconcile once after startup/re-enabling to cover offline edits.
+                            self.queue_trigger(job, "local")
+                        elif watches[key][0].poll():
+                            self.queue_trigger(job, "local")
+                        kind = watches[key][1]
+                        self.report_monitor(job, "local", "Локальные изменения: Linux" if kind == "inotify" else "Локальные изменения: проверка каждые 30 с")
+                    except (OSError, ValueError, AttributeError):
+                        if key in watches:
+                            watches.pop(key)[0].close()
+                        retry[key] = time.monotonic() + 30
+                        self.report_monitor(job, "local", "Не удалось наблюдать локальный каталог; повтор через 30 с.", True)
+                self.stop_event.wait(1)
+        finally:
+            for watch, _ in watches.values():
+                watch.close()
+
+    def drive_auth(self, name, force=False):
+        # Serialize rclone's refresh with jobs, remote settings and the OAuth wizard.
+        # The network changes request itself runs outside this lock.
+        with self.lock:
+            if self.active or self.setup.busy():
+                return None
+            try:
+                c = config()
+                props = c[name]
+                token = json.loads(props.get("token", "{}"))
+                expiry = token.get("expiry")
+                expired = False
+                if expiry:
+                    expired = datetime.fromisoformat(expiry.replace("Z", "+00:00")).timestamp() <= time.time() + 20
+                if force or expired or not token.get("access_token"):
+                    # Let rclone use the existing OAuth client (including built-in clients)
+                    # and persist its renewed token, rather than copying client secrets.
+                    invoke(["about", name + ":", "--json"], timeout=20)
+                    c = config()
+                    props = c[name]
+                    token = json.loads(props.get("token", "{}"))
+                access = token["access_token"]
+                drive_id = props.get("team_drive", "")
+                # Rotation of the access token does not reset the change cursor.
+                identity = hashlib.sha256(json.dumps([name, drive_id, token.get("refresh_token"),
+                    props.get("root_folder_id"), props.get("client_id")]).encode()).hexdigest()
+                if not isinstance(access, str) or not access or not token.get("refresh_token"):
+                    raise ValueError()
+                return access, drive_id, identity
+            except (ValueError, TypeError, KeyError, OSError, AttributeError, configparser.Error):
+                raise DriveError() from None
+
+    def drive_loop(self):
+        states = {}
+        while not self.stop_event.is_set():
+            jobs = self.watched_jobs()
+            with self.lock:
+                try:
+                    c = config()
+                    groups = {}
+                    for j in jobs:
+                        if j.get("watch_drive"):
+                            for name in drive_remotes(j, c):
+                                groups.setdefault(name, []).append(j)
+                except (OSError, configparser.Error):
+                    groups = {}
+            states = {name: v for name, v in states.items() if name in groups}
+            for name, group in groups.items():
+                if self.stop_event.is_set():
+                    break
+                state = states.setdefault(name, dict(cursor=None, identity=None, next=0, subscribers=set(), failures=0, seen={}))
+                subscribers = {(j["id"], auto_signature(j)) for j in group}
+                new = subscribers - state["subscribers"]
+                if (not new or state["failures"]) and state["next"] > time.monotonic():
+                    continue
+                try:
+                    auth = self.drive_auth(name)
+                    if auth is None:
+                        continue
+                    access, drive_id, identity = auth
+                    cursor = state["cursor"] if state["identity"] == identity else None
+                    try:
+                        cursor, changed = drive_changes(access, cursor, drive_id, state["seen"])
+                    except DriveError as e:
+                        if e.status == 410:
+                            cursor, changed = drive_changes(access, None, drive_id, state["seen"])
+                        elif e.status == 401:
+                            auth = self.drive_auth(name, force=True)
+                            if auth is None:
+                                continue
+                            access, drive_id, new_identity = auth
+                            if new_identity != identity:
+                                cursor = None
+                            identity = new_identity
+                            cursor, changed = drive_changes(access, cursor, drive_id, state["seen"])
+                        else:
+                            raise
+                    state.update(cursor=cursor, identity=identity, subscribers=subscribers, failures=0,
+                                 next=time.monotonic() + min(j["drive_interval"] for j in group))
+                    # Google reports changes for the account/shared drive. A
+                    # conservative reconciliation also handles moves and removals.
+                    for j in group:
+                        self.report_monitor(j, "drive", "Google Drive: отслеживание изменений")
+                        if changed or (j["id"], auto_signature(j)) in new:
+                            self.queue_trigger(j, "drive")
+                except DriveError:
+                    state["failures"] += 1
+                    delay = min(300, 30 * (2 ** min(4, state["failures"] - 1)))
+                    state.update(next=time.monotonic() + delay)
+                    # Don't discard an existing cursor on a temporary error.
+                    for j in group:
+                        self.report_monitor(j, "drive", f"Google Drive: не удалось проверить изменения; повтор через {delay} с.", True)
+            self.stop_event.wait(1)
+
     def loop(self):
-        while not self.stop_event.wait(3):
+        threading.Thread(target=self.local_loop, daemon=True).start()
+        threading.Thread(target=self.drive_loop, daemon=True).start()
+        while not self.stop_event.wait(1):
             with self.lock:
                 self.setup.expire()
+                # Never run multiple rclone jobs concurrently or interrupt OAuth.
                 if self.active or self.setup.busy():
                     continue
-                due = [j for j in self.jobs.values() if j["enabled"] and j.get("next_run") and j["next_run"] <= time.time()]
+                now = time.time()
+                due = []
+                for j in self.jobs.values():
+                    ident = j["id"]
+                    if not j["enabled"] or not j["previewed"] or (j["mode"] == "bisync" and not j["initialized"]):
+                        self.pending.pop(ident, None)
+                        continue
+                    event = self.pending.get(ident)
+                    if event:
+                        # Respect the quiet period even when periodic sync is due.
+                        if event["due"] <= now:
+                            due.append((event["due"], ident, "+".join(sorted(event["reasons"]))))
+                        continue
+                    if j.get("periodic", True) and j.get("next_run") and j["next_run"] <= now:
+                        due.append((j["next_run"], ident, "schedule"))
                 if due:
-                    job = min(due, key=lambda x: x["next_run"])
+                    _, ident, trigger = min(due)
                     try:
-                        self.start(job["id"], "run")
+                        self.start(ident, "run", trigger)
                     except ValueError:
+                        job = self.jobs[ident]
                         job.update(enabled=False, status="error", next_run=None)
+                        self.pending.pop(ident, None)
+                        self.monitor_status.pop(ident, None)
                         self.save()
 
     def snapshot(self):
         with self.lock:
-            return dict(jobs=[dict(j) for j in self.jobs.values()], remotes=self.remotes(), active=self.active, setup=self.setup.status(), roots=[str(r) for r in ROOTS])
+            jobs = []
+            for j in self.jobs.values():
+                pending = self.pending.get(j["id"]) if j["enabled"] else None
+                jobs.append(dict(j, auto_pending=pending["due"] if pending else None,
+                                 monitor_status=self.monitor_status.get(j["id"], {}) if j["enabled"] else {}))
+            return dict(jobs=jobs, remotes=self.remotes(), active=self.active, setup=self.setup.status(), roots=[str(r) for r in ROOTS])
 
     def tail(self, ident):
         with self.lock:
@@ -1132,6 +1443,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.send(200, {"text": self.server.ctrl.tail(query.get("id", [""])[0])})
             elif path == "/api/dirs":
                 self.send(200, self.server.ctrl.list_dirs(query.get("path", [""])[0]))
+            elif path == "/api/entries":
+                self.send(200, self.server.ctrl.list_entries(query.get("path", [""])[0]))
             else:
                 self.send(404, {"error": "Not found"})
         except (ValueError, OSError) as e:

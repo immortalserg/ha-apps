@@ -1,4 +1,5 @@
 import os
+import sys
 import io
 from urllib.parse import urlsplit, parse_qs
 import subprocess
@@ -12,6 +13,8 @@ import threading
 import urllib.request
 import urllib.error
 import json
+
+sys.path.insert(0, str(Path(__file__).parents[1]))
 
 class RcloneSyncTests(unittest.TestCase):
     def setUp(self):
@@ -455,6 +458,168 @@ class RcloneSyncTests(unittest.TestCase):
             self.assertEqual(e.exception.code,403)
         finally:
             server.shutdown(); server.server_close()
+    def test_root_job_exclusions_preserve_existing_data_and_include_new_files(self):
+        for root in (self.source, self.target):
+            (root/"Exclude").mkdir()
+            (root/"Exclude"/"keep").write_text(str(root))
+            (root/"private [a].txt").write_text(str(root))
+        (self.source/"included.txt").write_text("first")
+        (self.source/"private a.txt").write_text("similar name, not excluded")
+        (self.source/"trail ").write_text("excluded space")
+        self.c.import_config("[google]\ntype = alias\nremote = " + str(self.source) + "\n")
+        j = self.c.put_job(dict(name="Full root",mode="sync",source="google:",target=str(self.target),
+            exclusions=["Exclude/", "private [a].txt", "trail "],max_delete=10))
+        self.assertEqual(self.run_job(j,"preview")["status"],"preview_ok",self.c.tail(j["id"]))
+        self.assertFalse((self.target/"included.txt").exists())
+        self.assertEqual(self.run_job(j,"run")["status"],"success",self.c.tail(j["id"]))
+        self.assertEqual((self.target/"Exclude"/"keep").read_text(),str(self.target))
+        self.assertEqual((self.target/"private [a].txt").read_text(),str(self.target))
+        self.assertTrue((self.target/"private a.txt").exists())
+        self.assertFalse((self.target/"trail ").exists())
+        (self.source/"new-folder").mkdir()
+        (self.source/"new-folder"/"added").write_text("new")
+        (self.source/"new-file").write_text("new")
+        self.assertEqual(self.run_job(j,"run")["status"],"success",self.c.tail(j["id"]))
+        self.assertTrue((self.target/"new-folder"/"added").exists())
+        self.assertTrue((self.target/"new-file").exists())
+        self.assertEqual(self.app.Controller().get(j["id"])["exclusions"],j["exclusions"])
+        for bad in (["../x"], ["/root"], ["a//b"], ["a\\b"], ["a\nb"]):
+            with self.assertRaises(ValueError):
+                self.c.put_job({**j,"exclusions":bad})
+        entries=self.c.list_entries("google:")["entries"]
+        self.assertIn({"name":"Exclude","dir":True},entries)
+        self.assertIn({"name":"included.txt","dir":False},entries)
+
+    def test_root_job_exclusion_change_requires_reinitialization_and_overlap_guard(self):
+        (self.source/"A").mkdir()
+        (self.target/"A").mkdir()
+        child=self.c.put_job(dict(name="Child",mode="bisync",source=str(self.source/"A"),target=str(self.target/"A")))
+        with self.assertRaisesRegex(ValueError,"Child"):
+            self.c.put_job(dict(name="Root",mode="bisync",source=str(self.source),target=str(self.target)))
+        self.c.delete_job(child["id"])
+        j=self.job("bisync")
+        j.update(previewed=True,initialized=True,enabled=True)
+        changed=self.c.put_job({**j,"exclusions":["A/"]})
+        self.assertFalse(changed["initialized"])
+        self.assertFalse(changed["previewed"])
+        self.assertFalse(changed["enabled"])
+        self.assertIn("--filters-file",self.c.build_args(changed,"preview"))
+        self.assertTrue((self.source/"A").is_dir())
+        with self.assertRaises(ValueError):
+            self.c.put_job({**changed,"exclusions":["RCLONE_TEST"]})
+
+    def test_real_bisync_root_exclusions_when_supported(self):
+        if "--resync-mode" not in subprocess.check_output(["rclone","bisync","--help"],text=True):
+            self.skipTest("Test requires a recent rclone with --resync-mode")
+        for root in (self.source,self.target):
+            (root/"secret").mkdir()
+            (root/"secret"/"file").write_text(str(root))
+            (root/"skip.txt").write_text(str(root))
+        (self.source/"first").write_text("first")
+        (self.target/"second").write_text("second")
+        j=self.c.put_job(dict(name="Root",mode="bisync",source=str(self.source),target=str(self.target),
+            exclusions=["secret/","skip.txt"],max_delete=50))
+        self.c.prepare_markers(j["id"])
+        self.assertEqual(self.run_job(j,"preview")["status"],"preview_ok",self.c.tail(j["id"]))
+        self.assertEqual(self.run_job(j,"initialize")["status"],"success",self.c.tail(j["id"]))
+        self.assertTrue((self.target/"first").exists())
+        self.assertTrue((self.source/"second").exists())
+        (self.source/"new-dir").mkdir()
+        (self.source/"new-dir"/"added").write_text("new")
+        (self.target/"more").write_text("new")
+        self.assertEqual(self.run_job(j,"run")["status"],"success",self.c.tail(j["id"]))
+        self.assertTrue((self.target/"new-dir"/"added").exists())
+        self.assertTrue((self.source/"more").exists())
+        for root in (self.source,self.target):
+            self.assertEqual((root/"secret"/"file").read_text(),str(root))
+            self.assertEqual((root/"skip.txt").read_text(),str(root))
+
+    def test_auto_settings_migrate_and_preserve_bisync_state(self):
+        j = self.job("bisync")
+        j.update(previewed=True, initialized=True, enabled=True)
+        self.c.save()
+        changed = self.c.put_job({**j, "watch_local": True, "periodic": False, "watch_delay": 5})
+        self.assertTrue(changed["initialized"])
+        self.assertTrue(changed["previewed"])
+        self.assertTrue(changed["enabled"])
+        self.assertIsNone(changed["next_run"])
+        self.assertTrue(self.app.Controller().get(j["id"])["watch_local"])
+        with self.assertRaises(ValueError):
+            self.c.put_job({**changed, "watch_local": False})
+        with self.assertRaises(ValueError):
+            self.c.put_job({**changed, "watch_delay": 1})
+        with self.assertRaises(ValueError):
+            self.c.put_job({**changed, "watch_drive": True})
+        self.c.schedule(j["id"], False)
+        self.assertFalse(self.c.get(j["id"])["enabled"])
+
+    def test_auto_queue_keeps_concurrent_events_and_clears_on_disable(self):
+        j = self.c.put_job(dict(name="Events", mode="copy", source=str(self.source),
+                                 target=str(self.target), watch_local=True, periodic=False))
+        self.c.get(j["id"])["previewed"] = True
+        self.c.schedule(j["id"], True)
+        j = dict(self.c.get(j["id"]))
+        self.c.queue_trigger(j, "local")
+        self.assertIn(j["id"], self.c.pending)
+        first = self.c.pending[j["id"]]["due"]
+        with patch.object(self.app.time, "time", return_value=first):
+            self.c.queue_trigger(j, "local")
+        self.assertGreater(self.c.pending[j["id"]]["due"], first)
+        self.c.schedule(j["id"], False)
+        self.c.queue_trigger(j, "local")
+        self.assertNotIn(j["id"], self.c.pending)
+
+    def test_live_local_auto_copy_and_disabled_guard(self):
+        j = self.c.put_job(dict(name="Live", mode="copy", source=str(self.source),
+            target=str(self.target), watch_local=True, periodic=False, watch_delay=5))
+        self.assertEqual(self.run_job(j, "preview")["status"], "preview_ok")
+        self.c.schedule(j["id"], True)
+        self.c.get(j["id"])["watch_delay"] = .1  # accelerate the test only
+        t = threading.Thread(target=self.c.loop,daemon=True);t.start()
+        def until(predicate):
+            end = time.time() + 15
+            while not predicate() and time.time() < end:
+                time.sleep(.05)
+            self.assertTrue(predicate(), self.c.tail(j["id"]))
+        try:
+            until(lambda: self.c.get(j["id"])["status"] == "success")
+            (self.source/"auto.txt").write_text("one")
+            until(lambda: (self.target/"auto.txt").exists() and (self.target/"auto.txt").read_text() == "one")
+            self.wait()
+            (self.source/"auto.txt").write_text("two")
+            until(lambda: (self.target/"auto.txt").read_text() == "two")
+            self.wait()
+            self.assertEqual(self.c.get(j["id"])["last_trigger"], "local")
+            self.assertIsNone(self.c.get(j["id"])["next_run"])
+            self.c.schedule(j["id"], False)
+            (self.source/"disabled.txt").touch()
+            time.sleep(2.2)
+            self.assertFalse((self.target/"disabled.txt").exists())
+            self.assertFalse(self.c.pending)
+        finally:
+            self.c.stop_event.set();t.join(4);self.wait()
+
+    def test_google_monitor_queues_once_and_uses_existing_oauth(self):
+        self.c.add_drive(dict(name="google",token='{"access_token":"fake-access","refresh_token":"fake-refresh"}'))
+        j = self.c.put_job(dict(name="Drive", mode="bisync", source="google:", target=str(self.target),
+             watch_drive=True, watch_local=True, periodic=False))
+        j.update(previewed=True, initialized=True)
+        self.c.schedule(j["id"], True)
+        # No network or user account is used by tests.
+        with patch.object(self.app, "drive_changes", return_value=("cursor", True)) as changes:
+            thread = threading.Thread(target=self.c.drive_loop,daemon=True);thread.start()
+            end = time.time()+5
+            try:
+                while j["id"] not in self.c.pending and time.time()<end:
+                    time.sleep(.05)
+                self.assertEqual(self.c.pending[j["id"]]["reasons"], {"drive"})
+                self.assertEqual(changes.call_args.args[:3], ("fake-access", None, ""))
+                self.assertEqual(changes.call_count, 1)
+                self.assertNotIn("fake-access", json.dumps(self.c.snapshot()))
+                self.assertIn("Google Drive", self.c.snapshot()["jobs"][0]["monitor_status"]["drive"]["message"])
+            finally:
+                self.c.stop_event.set();thread.join(2)
+
     def test_scheduler(self):
         (self.source/"auto").touch()
         j=self.job();self.run_job(j,"preview");self.c.schedule(j["id"],True)
